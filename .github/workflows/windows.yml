@@ -26,7 +26,7 @@ jobs:
       - name: Crear el programa
         run: >
           python -m PyInstaller --noconfirm --windowed --name Mapache --icon mapache.ico
-          --add-data "mapache.ico;." --add-data "marca.png;." --add-data "marca_clara.png;." mapache.py
+          --add-data "mapache.ico;." --add-data "marca.png;." mapache.py
       - name: Comprobar que arranca
         shell: pwsh
         run: |
@@ -36,6 +36,34 @@ jobs:
           if ($p.HasExited) { throw "Mapache se ha cerrado solo (codigo $($p.ExitCode))" }
           if (-not (Test-Path "$env:MAPACHE_DATOS\mapache.db")) { throw "No ha creado sus datos" }
           Stop-Process $p
+      - name: Comprobar que se actualiza
+        shell: pwsh
+        run: |
+          $t = "$env:RUNNER_TEMP\instalada con espacios"; $n = "$env:RUNNER_TEMP\nueva\Mapache"
+          $env:MAPACHE_DATOS = "$env:RUNNER_TEMP\datos2"
+          Copy-Item dist\Mapache $t -Recurse; Copy-Item dist\Mapache $n -Recurse
+          Set-Content "$t\_internal\version-vieja.txt" x; Set-Content "$t\archivo-del-usuario.txt" x
+          $v = Start-Process "$t\Mapache.exe" -ArgumentList "--bandeja" -PassThru
+          Start-Sleep 6
+          Start-Process "$n\Mapache.exe" -ArgumentList "--instalar `"$t`" $($v.Id)"
+          Start-Sleep 3
+          if (-not (Test-Path "$t\_internal\version-vieja.txt")) { throw "No ha esperado a que se cierre" }
+          Stop-Process $v
+          Start-Sleep 25
+          Get-ChildItem $t | Select-Object Name
+          $p = Get-Process Mapache | Where-Object Path -eq "$t\Mapache.exe"
+          if (-not $p) { throw "No ha abierto la version nueva" }
+          if ($p.Id -contains $v.Id) { throw "Sigue abierta la vieja" }
+          if (Test-Path "$t\_internal\version-vieja.txt") { throw "No ha cambiado los archivos" }
+          if (-not (Test-Path "$t\archivo-del-usuario.txt")) { throw "Ha borrado un archivo ajeno" }
+          if (Test-Path "$t\*.viejo") { throw "Ha dejado restos" }
+          Get-Process Mapache | Stop-Process
+      - name: Comprobar la etiqueta
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = python -c "import mapache; print('v' + mapache.VERSION)"
+          if ($v -ne $env:GITHUB_REF_NAME) { throw "VERSION es $v y la etiqueta $env:GITHUB_REF_NAME" }
       - name: Comprimir
         shell: pwsh
         run: Compress-Archive dist\Mapache Mapache-Windows.zip

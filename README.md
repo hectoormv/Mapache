@@ -6,6 +6,8 @@ las carpetas que elijas) y los coloca según tus reglas. Tus archivos no salen d
 
 ![Archivos pendientes de ordenar](capturas/pendientes.png)
 
+<img src="capturas/panel.png" width="300" alt="Panel rápido de la bandeja">
+
 ## Instalarla
 
 Descarga `Mapache-Windows.zip` de la
@@ -46,16 +48,24 @@ Los `factura.pdf.exe` nunca se mueven solos: se quedan en Pendientes con un avis
 ## Otras funciones
 
 - **Panel rápido:** clic en el icono de la bandeja. Ordenar ahora, abrir la carpeta y resumen de 7 días.
+- **Actualizaciones:** si hay una versión nueva, el panel lo avisa y la instala con un clic. Con
+  `iniciar.bat` solo te lleva a la descarga.
 - **Ordenar a unas horas** (Ajustes): ordena también las carpetas en modo revisar. Mapache debe estar abierto.
 - **Importar comprimido** (Carpetas): reparte el contenido de un `.zip` o `.tar.gz`, como los de Google Takeout.
 - **Clic derecho en una carpeta** > Vigilar con Mapache: se activa en Ajustes. En Windows 11 sale en
   «Mostrar más opciones».
 
+## Publicar una versión
+
+Cambia `VERSION` en `mapache.py`, súbelo y crea la etiqueta (`git tag v2.1`, `git push origin v2.1`).
+GitHub pasa las pruebas, crea el `.exe` y publica la versión.
+
 ## El código
 
 - `motor.py`: reglas, movimientos, historial y deshacer. No sabe nada de la interfaz.
 - `mapache.py`: ventana, bandeja, avisos y arranque con Windows.
-- `tests/test_motor.py`: pruebas. Se pasan con `pip install pytest` y `python -m pytest`.
+- `actualizar.py`: instala las versiones nuevas del `.exe`.
+- `tests/`: pruebas. Se pasan con `pip install pytest` y `python -m pytest`.
 
 Los datos se guardan en `%APPDATA%\Mapache\mapache.db`.
 

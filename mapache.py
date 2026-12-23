@@ -20,58 +20,60 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
     QTabWidget, QVBoxLayout, QWidget)
 
+import actualizar
 from motor import Motor, Regla, carpeta_peligrosa, es_mas_nueva, leer_horas
 
 NOMBRE = "Mapache"
 VERSION = "2.0"         # tiene que coincidir con la etiqueta de la versión (v2.0)
 REPO = "hectoormv/Mapache"
+CONGELADO = bool(getattr(sys, "frozen", False))     # True en el .exe
 AQUI = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 MODOS = [("revisar", "Revisar antes de mover"), ("auto", "Automático"), ("pausa", "En pausa")]
 CLAVE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 ESTILO = """
-* { font-family: "Segoe UI", "Noto Sans", sans-serif; font-size: 10pt; color: #f3e8db; }
-QMainWindow, QDialog, QMessageBox { background: #1c1410; }
+* { font-family: "Segoe UI", "Noto Sans", sans-serif; font-size: 10pt; color: #f5f5f4; }
+QMainWindow, QDialog, QMessageBox { background: #0a0a0a; }
 QTabWidget::pane { border: 0; }
-QTabBar::tab { padding: 10px 16px; color: #b3a08f; border-bottom: 2px solid transparent; }
-QTabBar::tab:selected { color: #ffffff; border-bottom-color: #e0c9b1; }
+QTabBar::tab { padding: 10px 16px; color: #a8a29e; border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { color: #ffffff; border-bottom-color: #fbbf24; }
 QTabBar::tab:hover { color: #ffffff; }
-QTableWidget { background: #261c16; alternate-background-color: #2b201a; border: 1px solid #3d2e25;
-  border-radius: 6px; selection-background-color: #574235; selection-color: #ffffff; }
+QTableWidget { background: #141210; alternate-background-color: #1a1512; border: 1px solid #2b2723;
+  border-radius: 6px; selection-background-color: #4a3710; selection-color: #ffffff; }
 QTableWidget::item { padding: 4px 8px; }
-QHeaderView::section { background: #261c16; color: #b3a08f; border: 0;
-  border-bottom: 1px solid #3d2e25; padding: 8px; }
-QPushButton { background: #362821; border: 1px solid #4d3b30; border-radius: 6px; padding: 7px 14px; }
-QPushButton:hover { background: #433229; }
-QPushButton:focus { border-color: #e0c9b1; }
-QPushButton:disabled { color: #8a7768; background: #241a15; border-color: #3d2e25; }
-QPushButton#principal { background: #e0c9b1; border-color: #e0c9b1; color: #2a1b14; font-weight: 600; }
-QPushButton#principal:hover { background: #f0dfcd; }
-QPushButton#principal:disabled { background: #241a15; border-color: #3d2e25; color: #8a7768; }
-QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox { background: #140e0a; border: 1px solid #4d3b30;
-  border-radius: 6px; padding: 6px 8px; selection-background-color: #574235; }
-QLineEdit:focus, QPlainTextEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #e0c9b1; }
-QComboBox QAbstractItemView, QMenu { background: #261c16; border: 1px solid #4d3b30;
-  selection-background-color: #574235; }
-QMenu::item { padding: 6px 20px; } QMenu::item:selected { background: #574235; }
-QMenu::separator { height: 1px; background: #4d3b30; margin: 4px 0; }
-QToolTip { background: #362821; border: 1px solid #4d3b30; }
+QHeaderView::section { background: #141210; color: #a8a29e; border: 0;
+  border-bottom: 1px solid #2b2723; padding: 8px; }
+QPushButton { background: #1c1917; border: 1px solid #3a342e; border-radius: 6px; padding: 7px 14px; }
+QPushButton:hover { background: #292420; }
+QPushButton:focus { border-color: #fbbf24; }
+QPushButton:disabled { color: #78716c; background: #12100e; border-color: #2b2723; }
+QPushButton#principal { background: #fbbf24; border-color: #fbbf24; color: #1a1305; font-weight: 600; }
+QPushButton#principal:hover { background: #fcd34d; }
+QPushButton#principal:disabled { background: #12100e; border-color: #2b2723; color: #78716c; }
+QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox { background: #0f0d0c; border: 1px solid #3a342e;
+  border-radius: 6px; padding: 6px 8px; selection-background-color: #4a3710; }
+QLineEdit:focus, QPlainTextEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #fbbf24; }
+QComboBox QAbstractItemView, QMenu { background: #141210; border: 1px solid #3a342e;
+  selection-background-color: #4a3710; }
+QMenu::item { padding: 6px 20px; } QMenu::item:selected { background: #4a3710; }
+QMenu::separator { height: 1px; background: #3a342e; margin: 4px 0; }
+QToolTip { background: #1c1917; border: 1px solid #3a342e; }
 QCheckBox::indicator, QTableView::indicator { width: 16px; height: 16px; border-radius: 4px;
-  border: 1px solid #8f7a69; background: #140e0a; }
-QCheckBox::indicator:checked, QTableView::indicator:checked { background: #e0c9b1;
-  border-color: #e0c9b1; image: url("%MARCA%"); }
-QCheckBox::indicator:disabled, QTableView::indicator:disabled { border-color: #4d3b30; }
-QCheckBox:disabled { color: #8a7768; }
-QLabel#titulo { font-size: 13pt; font-weight: 600; } QLabel#suave { color: #b3a08f; }
+  border: 1px solid #6f675f; background: #0f0d0c; }
+QCheckBox::indicator:checked, QTableView::indicator:checked { background: #fbbf24;
+  border-color: #fbbf24; image: url("%MARCA%"); }
+QCheckBox::indicator:disabled, QTableView::indicator:disabled { border-color: #3a342e; }
+QCheckBox:disabled { color: #78716c; }
+QLabel#titulo { font-size: 13pt; font-weight: 600; } QLabel#suave { color: #a8a29e; }
 """
 
 
 # Tema claro: cada color oscuro y su pareja.
 CLARO = dict(zip(
-    "f3e8db 1c1410 b3a08f ffffff e0c9b1 261c16 2b201a 3d2e25 574235 362821 4d3b30 433229 8a7768"
-    " 241a15 2a1b14 f0dfcd 140e0a 8f7a69 b9cf9a f2b366".split(),
-    "2e2018 f7f1ea 7a6555 1c1410 5a4030 fffdfa f8f3ed e0d3c5 e8d6c3 efe5da d3c2b1 e6d8c9 a39282"
-    " f3ece4 fff8f0 6d5040 ffffff a08b79 47702a a35a00".split()))
+    "f5f5f4 0a0a0a a8a29e ffffff fbbf24 141210 1a1512 2b2723 4a3710 1c1917 3a342e 292420"
+    " 78716c 12100e 1a1305 fcd34d 0f0d0c 6f675f a3cf8a fb923c".split(),
+    "1c1917 faf8f5 6b645c 0c0a09 d97706 ffffff f7f4ef e7e0d6 fde9b8 f1ece4 d6cdc0 e8e1d6"
+    " a39a8f f5f1eb 1a1305 f59e0b ffffff a09587 3f7a26 b4460a".split()))
 _claro = False
 
 
@@ -82,9 +84,8 @@ def tono(color: str) -> str:
 def poner_tema(app: QApplication, tema: str) -> None:
     global _claro
     _claro = tema == "claro" or (tema == "auto" and app.styleHints().colorScheme() == Qt.ColorScheme.Light)
-    marca = "marca_clara.png" if _claro else "marca.png"
     estilo = re.sub(r"#[0-9a-f]{6}\b", lambda m: tono(m[0]), ESTILO)
-    app.setStyleSheet(estilo.replace("%MARCA%", (AQUI / marca).as_posix()))
+    app.setStyleSheet(estilo.replace("%MARCA%", (AQUI / "marca.png").as_posix()))
 
 
 def a_papelera(ruta: str) -> None:
@@ -113,7 +114,8 @@ QPushButton#principal:hover { background: #fcd34d; border-color: #fcd34d; }
 QPushButton#principal:focus { border-color: #ffffff; }
 QPushButton#bajar { background: #fbbf24; border: 1px solid #fbbf24; border-radius: 6px; color: #1a1305;
   font-size: 9pt; }
-QPushButton#bajar:hover { background: #fcd34d; }
+QPushButton#bajar:disabled { background: #4a3710; border-color: #4a3710; color: #f5f5f4; }
+QPushButton#bajar:hover:enabled { background: #fcd34d; }
 QPushButton#cabeza { border-color: transparent; border-radius: 6px; padding: 0; }
 QPushButton#cabeza:hover { background: #2b2723; }
 QPushButton#cabeza:focus { border-color: #fbbf24; }
@@ -167,7 +169,7 @@ def corta(ruta: str) -> str:
 
 # ---------- arranque con Windows ----------
 def orden(argumentos: str) -> str:
-    if getattr(sys, "frozen", False):
+    if CONGELADO:
         return f'"{sys.executable}" {argumentos}'
     exe = Path(sys.executable).with_name("pythonw.exe")
     return f'"{exe}" "{Path(__file__).resolve()}" {argumentos}'
@@ -220,7 +222,7 @@ def poner_menu(si: bool) -> None:
     if si:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLAVE_MENU) as k:
             winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Vigilar con Mapache")
-            icono = sys.executable if getattr(sys, "frozen", False) else str(AQUI / "mapache.ico")
+            icono = sys.executable if CONGELADO else str(AQUI / "mapache.ico")
             winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icono)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLAVE_MENU + r"\command") as k:
             winreg.SetValueEx(k, "", 0, winreg.REG_SZ, orden('--vigilar "%V"'))
@@ -520,7 +522,7 @@ class Ventana(QMainWindow):
                 ira, pista = os.path.relpath(p.destino, carpeta) if dentro else corta(p.destino), p.destino
             self.t_pend.setItem(f, 2, celda(ira, pista))
             e = celda(p.aviso or ("Listo" if p.lista else "Esperando a que termine"))
-            e.setForeground(QColor(tono("#f2b366" if p.aviso else "#b9cf9a" if p.lista else "#b3a08f")))
+            e.setForeground(QColor(tono("#fb923c" if p.aviso else "#a3cf8a" if p.lista else "#a8a29e")))
             self.t_pend.setItem(f, 3, e)
         self.t_pend.blockSignals(False)
         n = len(pend)
@@ -573,7 +575,7 @@ class Ventana(QMainWindow):
             for c, texto in enumerate(datos):
                 it = celda(texto)
                 if h["deshecho"]:
-                    it.setForeground(QColor(tono("#b3a08f")))
+                    it.setForeground(QColor(tono("#a8a29e")))
                 it.setData(Qt.UserRole, (h["id"], bool(h["deshecho"]) or tirado, donde))
                 self.t_hist.setItem(f, c, it)
         self._sel_hist()
@@ -777,6 +779,9 @@ class Ventana(QMainWindow):
         form.addRow("", nuevas)
         form.addRow("", self.c_arranque)
         form.addRow("", self.c_menu)
+        version = QLabel(f"{NOMBRE} {VERSION}")
+        version.setObjectName("suave")
+        form.addRow("", version)
         pagina = self._pagina(ajustes)
         pagina.layout().addStretch()
         return pagina
@@ -945,7 +950,7 @@ def elegir(padre, texto: str, opciones: list[str], cancelar=True) -> int | None:
 class Panel(QFrame):
     """El resumen que sale al pulsar el icono de la bandeja. Se cierra al pulsar fuera."""
 
-    def __init__(self, motor: Motor, ordenar, abrir_ventana):
+    def __init__(self, motor: Motor, ordenar, abrir_ventana, instalar):
         super().__init__(None, Qt.Popup | Qt.FramelessWindowHint)
         self.motor, self.cerrado = motor, 0.0
         self.setObjectName("panel")
@@ -993,7 +998,7 @@ class Panel(QFrame):
         self.nueva.setObjectName("nueva")
         self.t_nueva = QLabel()
         self.t_nueva.setObjectName("version")
-        bajar = boton("Descargar", self._descargar)
+        self.b_nueva = bajar = boton("Descargar", instalar)
         bajar.setObjectName("bajar")
         bajar.setFixedHeight(28)
         caja = QVBoxLayout(self.nueva)
@@ -1019,13 +1024,15 @@ class Panel(QFrame):
                 g.addWidget(w)
             v.addLayout(g)
 
-    def avisar_version(self, etiqueta: str) -> None:
+    def avisar_version(self, etiqueta: str, sola: bool) -> None:
+        """sola=True si Mapache puede instalarla sin ayuda."""
         self.t_nueva.setText(f"{NOMBRE} {etiqueta.lstrip('v')} está disponible")
+        self.estado_boton("Instalar y reiniciar" if sola else "Descargar")
         self.nueva.show()
 
-    def _descargar(self) -> None:
-        self.close()
-        QDesktopServices.openUrl(QUrl(f"https://github.com/{REPO}/releases/latest"))
+    def estado_boton(self, texto: str, activo: bool = True) -> None:
+        self.b_nueva.setText(texto)
+        self.b_nueva.setEnabled(activo)
 
     def _abrir_carpeta(self) -> None:
         self.close()
@@ -1093,7 +1100,9 @@ class Aplicacion(QObject):
         motor.a_papelera = a_papelera
         self.trabajador = Trabajador(motor)
         self.ventana = Ventana(motor, self.trabajador)
-        self.panel = Panel(motor, lambda: self.trabajador.pedir("todo"), self.ventana.mostrar)
+        self.panel = Panel(motor, lambda: self.trabajador.pedir("todo"), self.ventana.mostrar,
+                           self.instalar_version)
+        self.descarga = None        # (url, sha256) de la versión nueva
         self.red = QNetworkAccessManager(self)
         self.reloj = QTimer(self)
         self.reloj.timeout.connect(self.buscar_version)
@@ -1138,11 +1147,59 @@ class Aplicacion(QObject):
         if resp.error() != QNetworkReply.NoError:
             return                      # sin internet o sin versiones publicadas
         try:
-            etiqueta = str(json.loads(resp.readAll().data())["tag_name"])
+            version = json.loads(resp.readAll().data())
+            etiqueta = str(version["tag_name"])
         except (ValueError, KeyError, TypeError):
             return
-        if es_mas_nueva(etiqueta, VERSION):
-            self.panel.avisar_version(etiqueta)
+        if es_mas_nueva(etiqueta, VERSION) and self.panel.b_nueva.isEnabled():
+            if CONGELADO and os.name == "nt" and actualizar.se_puede_escribir(Path(sys.executable).parent):
+                self.descarga = actualizar.datos_descarga(version, REPO)
+            self.panel.avisar_version(etiqueta, self.descarga is not None)
+
+    def instalar_version(self) -> None:
+        if self.descarga is None:
+            self.panel.close()
+            QDesktopServices.openUrl(QUrl(f"https://github.com/{REPO}/releases/latest"))
+            return
+        url, huella = self.descarga
+        carpeta = carpeta_datos() / "actualizacion"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        destino = carpeta / actualizar.ZIP
+        archivo = QFile(str(destino))
+        if not archivo.open(QFile.WriteOnly | QFile.Truncate):
+            self._fallo_version(archivo.errorString())
+            return
+        self.panel.estado_boton("Descargando…", False)
+        pet = QNetworkRequest(QUrl(url))
+        pet.setHeader(QNetworkRequest.UserAgentHeader, f"{NOMBRE}/{VERSION}")
+        pet.setTransferTimeout(60000)       # sin recibir nada
+        resp = self.red.get(pet)
+        resp.readyRead.connect(lambda: archivo.write(resp.readAll()))
+        resp.downloadProgress.connect(lambda n, total: total > 0 and self.panel.estado_boton(
+            f"Descargando… {100 * n // total}%", False))
+
+        def fin() -> None:
+            archivo.write(resp.readAll())
+            archivo.close()
+            resp.deleteLater()
+            if resp.error() != QNetworkReply.NoError:
+                self._fallo_version(resp.errorString())
+                return
+            self.panel.estado_boton("Instalando…", False)
+            self.panel.repaint()
+            try:
+                nueva = actualizar.preparar(destino, huella, carpeta / "nueva")
+                actualizar.lanzar(nueva / "Mapache.exe", "--instalar",
+                                  str(Path(sys.executable).parent), str(os.getpid()))
+            except (OSError, ValueError) as e:
+                self._fallo_version(str(e))
+                return
+            self.salir()
+        resp.finished.connect(fin)
+
+    def _fallo_version(self, motivo: str) -> None:
+        self.panel.estado_boton("Instalar y reiniciar")
+        QMessageBox.warning(self.ventana, NOMBRE, f"No se ha podido actualizar. Sigues con la {VERSION}.\n\n{motivo}")
 
     def _pista(self, pend: list) -> None:
         self.bandeja.setToolTip(f"{NOMBRE}: {len(pend)} por ordenar" if pend else NOMBRE)
@@ -1171,6 +1228,8 @@ class Aplicacion(QObject):
 
 
 def main() -> int:
+    if CONGELADO and sys.argv[1:2] == ["--instalar"] and len(sys.argv) == 4:
+        return actualizar.instalar(sys.argv[2], sys.argv[3])
     if os.name == "nt":                 # icono propio en la barra de tareas
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("hvalles.mapache")
@@ -1198,6 +1257,9 @@ def main() -> int:
     motor = Motor(carpeta_datos() / "mapache.db", descargas)
     poner_tema(app, motor.ajuste("tema"))
     a = Aplicacion(app, motor)
+    if CONGELADO:           # con margen para que termine de cerrarse el instalador
+        QTimer.singleShot(4000, lambda: actualizar.limpiar(
+            Path(sys.executable).parent, carpeta_datos() / "actualizacion"))
     app.styleHints().colorSchemeChanged.connect(
         lambda *_: motor.ajuste("tema") == "auto" and a.ventana.repintar())
 

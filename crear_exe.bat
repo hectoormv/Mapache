@@ -14,7 +14,7 @@ if not exist .venv\Scripts\python.exe (
   pause
   exit /b 1
 )
-.venv\Scripts\python -m PyInstaller --noconfirm --clean --windowed --name Mapache --icon mapache.ico --add-data "mapache.ico;." --add-data "marca.png;." --add-data "marca_clara.png;." mapache.py || (
+.venv\Scripts\python -m PyInstaller --noconfirm --clean --windowed --name Mapache --icon mapache.ico --add-data "mapache.ico;." --add-data "marca.png;." mapache.py || (
   echo No se ha podido crear el programa.
   pause
   exit /b 1
