@@ -1,26 +1,30 @@
 """Mapache: ordena tus carpetas desde la bandeja del sistema. Interfaz y arranque."""
 from __future__ import annotations
 
+import json
 import os
 import queue
+import re
 import shutil
 import sys
-import re
+import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QObject, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtCore import QFile, QObject, QPointF, QSize, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-    QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-    QPlainTextEdit, QPushButton, QSpinBox, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
+    QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+    QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
     QTabWidget, QVBoxLayout, QWidget)
 
-from motor import Motor, Regla, carpeta_peligrosa, leer_horas
+from motor import Motor, Regla, carpeta_peligrosa, es_mas_nueva, leer_horas
 
 NOMBRE = "Mapache"
+VERSION = "2.0"         # tiene que coincidir con la etiqueta de la versión (v2.0)
+REPO = "hectoormv/Mapache"
 AQUI = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 MODOS = [("revisar", "Revisar antes de mover"), ("auto", "Automático"), ("pausa", "En pausa")]
 CLAVE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -87,6 +91,63 @@ def a_papelera(ruta: str) -> None:
     f = QFile(ruta)
     if not f.moveToTrash():
         raise OSError(f.errorString())
+
+
+# El panel de la bandeja tiene colores propios y es oscuro con cualquier tema.
+ESTILO_PANEL = """
+* { color: #f5f5f4; }
+QFrame#panel { background: #0a0a0a; border: 1px solid #2b2723; }
+QFrame#cabecera { background: #1a1512; border: 0; }
+QFrame#raya { background: #2b2723; border: 0; }
+QLabel { background: transparent; }
+QLabel#nombre { font-size: 11pt; font-weight: 600; }
+QLabel#seccion { color: #a8a29e; font-size: 9pt; font-weight: 600; }
+QLabel#dato { color: #a8a29e; font-size: 9pt; }
+QLabel#version { font-size: 9pt; font-weight: 600; }
+QPushButton { background: transparent; border: 1px solid #2f2b27; border-radius: 8px; padding: 0 12px;
+  font-size: 10.5pt; font-weight: 600; }
+QPushButton:hover { background: #1c1917; }
+QPushButton:focus { border-color: #fbbf24; }
+QPushButton#principal { background: #fbbf24; border-color: #fbbf24; color: #1a1305; }
+QPushButton#principal:hover { background: #fcd34d; border-color: #fcd34d; }
+QPushButton#principal:focus { border-color: #ffffff; }
+QPushButton#bajar { background: #fbbf24; border: 1px solid #fbbf24; border-radius: 6px; color: #1a1305;
+  font-size: 9pt; }
+QPushButton#bajar:hover { background: #fcd34d; }
+QPushButton#cabeza { border-color: transparent; border-radius: 6px; padding: 0; }
+QPushButton#cabeza:hover { background: #2b2723; }
+QPushButton#cabeza:focus { border-color: #fbbf24; }
+QFrame#nueva { background: #1d170a; border: 1px solid #6b4f12; border-radius: 8px; }
+QProgressBar { background: #292524; border: 0; border-radius: 3px; max-height: 6px; min-height: 6px; }
+QProgressBar::chunk { background: #fbbf24; border-radius: 3px; }
+QToolTip { background: #1a1512; border: 1px solid #2b2723; }
+"""
+
+
+def dibujo(cual: str, color: str) -> QIcon:
+    """Iconos de línea del panel, en una cuadrícula de 24x24."""
+    im = QPixmap(96, 96)
+    im.fill(Qt.transparent)
+    p = QPainter(im)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(4, 4)
+    p.setPen(QPen(QColor(color), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    if cual == "huella":
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        for x, y in ((4.5, 11), (9, 6), (15, 6), (19.5, 11)):
+            p.drawEllipse(QPointF(x, y), 2.1, 2.8)
+        p.drawEllipse(QPointF(12, 16.5), 5.2, 4.3)
+    elif cual == "carpeta":
+        p.drawPolyline([QPointF(*q) for q in ((3, 19), (3, 5), (9, 5), (11, 8), (21, 8), (21, 19), (3, 19))])
+    elif cual == "ventana":
+        p.drawRoundedRect(3, 4, 18, 16, 2, 2)
+        p.drawLine(3, 9, 21, 9)
+    elif cual == "cerrar":
+        p.drawLine(6, 6, 18, 18)
+        p.drawLine(18, 6, 6, 18)
+    p.end()
+    return QIcon(im)
 
 
 def carpeta_datos() -> Path:
@@ -677,6 +738,9 @@ class Ventana(QMainWindow):
         avisos = QCheckBox("Avisar cuando ordene algo en automático")
         avisos.setChecked(self.motor.ajuste("avisos") == "1")
         avisos.toggled.connect(lambda v: self.motor.poner_ajuste("avisos", str(int(v))))
+        nuevas = QCheckBox("Avisar cuando haya una versión nueva (consulta GitHub una vez al día)")
+        nuevas.setChecked(self.motor.ajuste("actualizaciones") == "1")
+        nuevas.toggled.connect(lambda v: self.motor.poner_ajuste("actualizaciones", str(int(v))))
         self.c_arranque = QCheckBox("Abrir al iniciar Windows")
         self.c_arranque.setEnabled(os.name == "nt")
         self.c_arranque.setChecked(arranque_activo())
@@ -710,6 +774,7 @@ class Ventana(QMainWindow):
         form.addRow("No tocar nunca", ignorar)
         form.addRow("Tema", tema)
         form.addRow("", avisos)
+        form.addRow("", nuevas)
         form.addRow("", self.c_arranque)
         form.addRow("", self.c_menu)
         pagina = self._pagina(ajustes)
@@ -877,6 +942,150 @@ def elegir(padre, texto: str, opciones: list[str], cancelar=True) -> int | None:
     return botones.index(m.clickedButton()) if m.clickedButton() in botones else None
 
 
+class Panel(QFrame):
+    """El resumen que sale al pulsar el icono de la bandeja. Se cierra al pulsar fuera."""
+
+    def __init__(self, motor: Motor, ordenar, abrir_ventana):
+        super().__init__(None, Qt.Popup | Qt.FramelessWindowHint)
+        self.motor, self.cerrado = motor, 0.0
+        self.setObjectName("panel")
+        self.setStyleSheet(ESTILO_PANEL)
+        self.setFixedWidth(300)
+        icono = QLabel()
+        icono.setPixmap(QApplication.windowIcon().pixmap(22, 22))
+        nombre = QLabel(NOMBRE)
+        nombre.setObjectName("nombre")
+        cabecera = QFrame()
+        cabecera.setObjectName("cabecera")
+        cabecera.setFixedHeight(50)
+        h = QHBoxLayout(cabecera)
+        h.setContentsMargins(14, 0, 12, 0)
+        h.addWidget(icono)
+        h.addWidget(nombre)
+        h.addStretch()
+        for cual, texto, accion in (("ventana", "Abrir la ventana de Mapache", abrir_ventana),
+                                    ("cerrar", "Cerrar", lambda: None)):
+            b = boton("", lambda f=accion: (self.close(), f()))
+            b.setObjectName("cabeza")
+            b.setIcon(dibujo(cual, "#f5f5f4"))
+            b.setIconSize(QSize(16, 16))
+            b.setFixedSize(30, 30)
+            b.setToolTip(texto)
+            b.setAccessibleName(texto)
+            h.addWidget(b)
+
+        self.b_ordenar = boton("  Ordenar ahora", lambda: (self.close(), ordenar()), True)
+        self.b_ordenar.setIcon(dibujo("huella", "#1a1305"))
+        self.b_carpeta = boton("", self._abrir_carpeta)
+        self.b_carpeta.setIcon(dibujo("carpeta", "#f5f5f4"))
+        for b in (self.b_ordenar, self.b_carpeta):
+            b.setIconSize(QSize(18, 18))
+            b.setFixedHeight(40)
+        self.periodo = QLabel()
+        self.periodo.setObjectName("seccion")
+        self.barras = QWidget()
+        self.rejilla = QGridLayout(self.barras)
+        self.rejilla.setContentsMargins(0, 0, 0, 0)
+        self.rejilla.setHorizontalSpacing(10)
+        self.rejilla.setVerticalSpacing(6)
+        self.rejilla.setColumnStretch(1, 1)
+        self.nueva = QFrame()
+        self.nueva.setObjectName("nueva")
+        self.t_nueva = QLabel()
+        self.t_nueva.setObjectName("version")
+        bajar = boton("Descargar", self._descargar)
+        bajar.setObjectName("bajar")
+        bajar.setFixedHeight(28)
+        caja = QVBoxLayout(self.nueva)
+        caja.setContentsMargins(10, 10, 10, 10)
+        caja.setSpacing(8)
+        caja.addWidget(self.t_nueva)
+        caja.addWidget(bajar)
+        self.nueva.hide()
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(1, 1, 1, 1)
+        v.setSpacing(0)
+        v.addWidget(cabecera)
+        for grupo in ((self.b_ordenar, self.b_carpeta), (self.periodo, self.barras, self.nueva)):
+            raya = QFrame()
+            raya.setObjectName("raya")
+            raya.setFixedHeight(1)
+            v.addWidget(raya)
+            g = QVBoxLayout()
+            g.setContentsMargins(12, 12, 12, 12)
+            g.setSpacing(8)
+            for w in grupo:
+                g.addWidget(w)
+            v.addLayout(g)
+
+    def avisar_version(self, etiqueta: str) -> None:
+        self.t_nueva.setText(f"{NOMBRE} {etiqueta.lstrip('v')} está disponible")
+        self.nueva.show()
+
+    def _descargar(self) -> None:
+        self.close()
+        QDesktopServices.openUrl(QUrl(f"https://github.com/{REPO}/releases/latest"))
+
+    def _abrir_carpeta(self) -> None:
+        self.close()
+        abrir(self.carpeta)
+
+    def actualizar(self) -> None:
+        descargas = os.path.abspath(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation))
+        carpetas = list(self.motor.carpetas())
+        self.carpeta = descargas if descargas in carpetas or not carpetas else carpetas[0]
+        nombre = "Descargas" if self.carpeta == descargas else os.path.basename(self.carpeta)
+        self.b_carpeta.setText(f"  Abrir {nombre}")
+        while self.rejilla.count():
+            w = self.rejilla.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()
+        datos = self.motor.resumen()
+        total = sum(n for _, n in datos)
+        self.periodo.setText("ESTA SEMANA" if total else "Esta semana no se ha ordenado nada")
+        self.periodo.setToolTip(f"Últimos 7 días, archivos: {total}")
+        for f, (regla, n) in enumerate(datos):
+            texto = QLabel()
+            texto.setObjectName("dato")
+            texto.setParent(self.barras)
+            texto.ensurePolished()
+            texto.setText(texto.fontMetrics().elidedText(regla, Qt.ElideRight, 92))
+            texto.setToolTip(regla)
+            barra = QProgressBar()
+            barra.setTextVisible(False)
+            barra.setRange(0, total)
+            barra.setValue(n)
+            barra.setToolTip(f"{n} {'archivo' if n == 1 else 'archivos'}")
+            parte = QLabel(f"{100 * n / total:.0f}%" if n * 100 >= total else "<1%")
+            parte.setObjectName("dato")
+            parte.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            for c, w in enumerate((texto, barra, parte)):
+                self.rejilla.addWidget(w, f, c)
+        self.barras.setVisible(bool(datos))
+
+    def alternar(self, icono) -> None:
+        """Lo muestra junto al icono (QRect), sin salirse de la pantalla."""
+        if time.monotonic() - self.cerrado < 0.3:
+            return              # el mismo clic en el icono acaba de cerrarlo
+        self.actualizar()
+        self.ensurePolished()
+        self.adjustSize()
+        punto = icono.center() if icono.isValid() else QCursor.pos()
+        pantalla = QApplication.screenAt(punto) or QApplication.primaryScreen()
+        zona = pantalla.availableGeometry().adjusted(8, 8, -8, -8)
+        x = min(max(punto.x() - self.width() // 2, zona.left()), zona.right() - self.width())
+        y = punto.y() - self.height() if punto.y() > zona.center().y() else punto.y()
+        self.move(x, min(max(y, zona.top()), zona.bottom() - self.height()))
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def hideEvent(self, e) -> None:
+        self.cerrado = time.monotonic()
+        super().hideEvent(e)
+
+
 class Aplicacion(QObject):
     def __init__(self, app: QApplication, motor: Motor):
         super().__init__()
@@ -884,6 +1093,12 @@ class Aplicacion(QObject):
         motor.a_papelera = a_papelera
         self.trabajador = Trabajador(motor)
         self.ventana = Ventana(motor, self.trabajador)
+        self.panel = Panel(motor, lambda: self.trabajador.pedir("todo"), self.ventana.mostrar)
+        self.red = QNetworkAccessManager(self)
+        self.reloj = QTimer(self)
+        self.reloj.timeout.connect(self.buscar_version)
+        self.reloj.start(24 * 3600 * 1000)
+        QTimer.singleShot(5000, self.buscar_version)
         self.bandeja = QSystemTrayIcon(app.windowIcon(), self)
         self.menu = QMenu()
         for texto, accion in (("Abrir Mapache", self.ventana.mostrar), ("Ordenar ahora", lambda: self.trabajador.pedir("todo")),
@@ -896,7 +1111,7 @@ class Aplicacion(QObject):
                 self.menu.addAction(a)
         self.bandeja.setContextMenu(self.menu)
         self.bandeja.activated.connect(
-            lambda r: self.ventana.mostrar() if r == QSystemTrayIcon.Trigger else None)
+            lambda r: self.panel.alternar(self.bandeja.geometry()) if r == QSystemTrayIcon.Trigger else None)
         self.bandeja.messageClicked.connect(lambda: self.ultima and abrir(self.ultima))
         self.bandeja.show()
         self.trabajador.pendientes.connect(self._pista)
@@ -907,6 +1122,27 @@ class Aplicacion(QObject):
         app.aboutToQuit.connect(self._parar)
         self.trabajador.start()
         self.trabajador.pedir("ciclo")
+
+    def buscar_version(self) -> None:
+        """Pregunta a GitHub por la última versión. No envía nada de los archivos."""
+        if self.motor.ajuste("actualizaciones") != "1":
+            return
+        pet = QNetworkRequest(QUrl(f"https://api.github.com/repos/{REPO}/releases/latest"))
+        pet.setHeader(QNetworkRequest.UserAgentHeader, f"{NOMBRE}/{VERSION}")
+        pet.setTransferTimeout(15000)
+        resp = self.red.get(pet)
+        resp.finished.connect(lambda: self._version(resp))
+
+    def _version(self, resp: QNetworkReply) -> None:
+        resp.deleteLater()
+        if resp.error() != QNetworkReply.NoError:
+            return                      # sin internet o sin versiones publicadas
+        try:
+            etiqueta = str(json.loads(resp.readAll().data())["tag_name"])
+        except (ValueError, KeyError, TypeError):
+            return
+        if es_mas_nueva(etiqueta, VERSION):
+            self.panel.avisar_version(etiqueta)
 
     def _pista(self, pend: list) -> None:
         self.bandeja.setToolTip(f"{NOMBRE}: {len(pend)} por ordenar" if pend else NOMBRE)

@@ -47,7 +47,8 @@ REGLAS_INICIALES = [
     ("Vídeos", "mp4 avi mkv mov wmv flv webm", "Vídeos"),
     ("Otros", "*", "Otros"),
 ]
-AJUSTES_INICIALES = {"espera": "10", "avisos": "1", "ignorar": "*.lnk\n*.url", "horas": "", "tema": "auto"}
+AJUSTES_INICIALES = {"espera": "10", "avisos": "1", "ignorar": "*.lnk\n*.url", "horas": "", "tema": "auto",
+                     "actualizaciones": "1"}
 
 
 @dataclass
@@ -161,6 +162,19 @@ def leer_horas(texto: str) -> list[str]:
         if t:
             horas.add(datetime.strptime(t.replace(".", ":"), "%H:%M").strftime("%H:%M"))
     return sorted(horas)
+
+
+def es_mas_nueva(etiqueta: str, actual: str) -> bool:
+    """¿La versión publicada («v2.10») es posterior a la instalada («2.9»)?"""
+    def partes(v: str) -> list[int]:
+        n = [int(x) for x in re.fullmatch(r"v?(\d+(?:\.\d+)*)", v.strip())[1].split(".")]
+        while n and n[-1] == 0:
+            n.pop()
+        return n
+    try:
+        return partes(etiqueta) > partes(actual)
+    except TypeError:               # etiqueta que no es una versión
+        return False
 
 
 def carpeta_peligrosa(ruta: str) -> bool:
@@ -384,6 +398,16 @@ class Motor:
 
     def historial(self, limite: int = 500) -> list[sqlite3.Row]:
         return self._leer("SELECT * FROM historial ORDER BY id DESC LIMIT ?", (limite,))
+
+    def resumen(self, dias: int = 7, maximo: int = 6) -> list[tuple[str, int]]:
+        """Cuántos archivos ha ordenado cada regla en los últimos días, de más a menos."""
+        desde = (datetime.now() - timedelta(days=dias)).isoformat(timespec="seconds")
+        filas = [(f["regla"], f["n"]) for f in self._leer(
+            """SELECT regla, COUNT(*) n FROM historial WHERE deshecho=0 AND fecha>=?
+               GROUP BY regla ORDER BY n DESC, regla""", (desde,))]
+        if len(filas) > maximo:
+            filas[maximo - 1:] = [("Las demás", sum(n for _, n in filas[maximo - 1:]))]
+        return filas
 
     # ---------- decidir ----------
     def _descartado(self, entrada: os.DirEntry, ignorar: list[str]) -> bool:

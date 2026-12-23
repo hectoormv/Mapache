@@ -1,7 +1,8 @@
 # Mapache
 
 Ordena tus carpetas desde la bandeja del sistema de Windows. Mira qué archivos llegan a Descargas (o a
-las carpetas que elijas) y los coloca según tus reglas. Todo queda en tu PC: la app no se conecta a internet.
+las carpetas que elijas) y los coloca según tus reglas. Tus archivos no salen de tu PC. Lo
+único que consulta en internet es si hay una versión nueva en GitHub, y se puede desactivar en Ajustes.
 
 ![Archivos pendientes de ordenar](capturas/pendientes.png)
 
@@ -44,6 +45,7 @@ Los `factura.pdf.exe` nunca se mueven solos: se quedan en Pendientes con un avis
 
 ## Otras funciones
 
+- **Panel rápido:** clic en el icono de la bandeja. Ordenar ahora, abrir la carpeta y resumen de 7 días.
 - **Ordenar a unas horas** (Ajustes): ordena también las carpetas en modo revisar. Mapache debe estar abierto.
 - **Importar comprimido** (Carpetas): reparte el contenido de un `.zip` o `.tar.gz`, como los de Google Takeout.
 - **Clic derecho en una carpeta** > Vigilar con Mapache: se activa en Ajustes. En Windows 11 sale en

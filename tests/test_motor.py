@@ -360,3 +360,20 @@ def test_carpetas_peligrosas(d, monkeypatch, tmp_path):
     assert motor.carpeta_peligrosa(os.path.abspath(os.sep))
     assert motor.carpeta_peligrosa(str(tmp_path / "Windows/System32"))
     assert not motor.carpeta_peligrosa(str(d))
+
+
+def test_resumen_semanal(m, d):
+    for n in ("a.pdf", "b.pdf", "c.jpg", "d.mp3"):
+        (d / n).write_text("x")
+    auto(m, d)
+    m.deshacer(next(h["id"] for h in m.historial() if h["regla"] == "Música"))
+    assert m.resumen() == [("Documentos", 2), ("Imágenes", 1)]
+    assert m.resumen(maximo=1) == [("Las demás", 3)]
+    m._escribir("UPDATE historial SET fecha='2020-01-01T00:00:00'")
+    assert m.resumen() == []
+
+
+def test_version_nueva():
+    assert motor.es_mas_nueva("v2.10", "2.9") and motor.es_mas_nueva("v2.0.1", "2.0")
+    assert not motor.es_mas_nueva("v2.0.0", "2.0") and not motor.es_mas_nueva("v1.9", "2.0")
+    assert not motor.es_mas_nueva("beta", "2.0")
