@@ -1,0 +1,989 @@
+"""Mapache: ordena tus carpetas desde la bandeja del sistema. Interfaz y arranque."""
+from __future__ import annotations
+
+import os
+import queue
+import shutil
+import sys
+import re
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QFile, QObject, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+    QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+    QPlainTextEdit, QPushButton, QSpinBox, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
+    QTabWidget, QVBoxLayout, QWidget)
+
+from motor import Motor, Regla, carpeta_peligrosa, leer_horas
+
+NOMBRE = "Mapache"
+AQUI = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+MODOS = [("revisar", "Revisar antes de mover"), ("auto", "Automático"), ("pausa", "En pausa")]
+CLAVE_RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+ESTILO = """
+* { font-family: "Segoe UI", "Noto Sans", sans-serif; font-size: 10pt; color: #f3e8db; }
+QMainWindow, QDialog, QMessageBox { background: #1c1410; }
+QTabWidget::pane { border: 0; }
+QTabBar::tab { padding: 10px 16px; color: #b3a08f; border-bottom: 2px solid transparent; }
+QTabBar::tab:selected { color: #ffffff; border-bottom-color: #e0c9b1; }
+QTabBar::tab:hover { color: #ffffff; }
+QTableWidget { background: #261c16; alternate-background-color: #2b201a; border: 1px solid #3d2e25;
+  border-radius: 6px; selection-background-color: #574235; selection-color: #ffffff; }
+QTableWidget::item { padding: 4px 8px; }
+QHeaderView::section { background: #261c16; color: #b3a08f; border: 0;
+  border-bottom: 1px solid #3d2e25; padding: 8px; }
+QPushButton { background: #362821; border: 1px solid #4d3b30; border-radius: 6px; padding: 7px 14px; }
+QPushButton:hover { background: #433229; }
+QPushButton:focus { border-color: #e0c9b1; }
+QPushButton:disabled { color: #8a7768; background: #241a15; border-color: #3d2e25; }
+QPushButton#principal { background: #e0c9b1; border-color: #e0c9b1; color: #2a1b14; font-weight: 600; }
+QPushButton#principal:hover { background: #f0dfcd; }
+QPushButton#principal:disabled { background: #241a15; border-color: #3d2e25; color: #8a7768; }
+QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox { background: #140e0a; border: 1px solid #4d3b30;
+  border-radius: 6px; padding: 6px 8px; selection-background-color: #574235; }
+QLineEdit:focus, QPlainTextEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #e0c9b1; }
+QComboBox QAbstractItemView, QMenu { background: #261c16; border: 1px solid #4d3b30;
+  selection-background-color: #574235; }
+QMenu::item { padding: 6px 20px; } QMenu::item:selected { background: #574235; }
+QMenu::separator { height: 1px; background: #4d3b30; margin: 4px 0; }
+QToolTip { background: #362821; border: 1px solid #4d3b30; }
+QCheckBox::indicator, QTableView::indicator { width: 16px; height: 16px; border-radius: 4px;
+  border: 1px solid #8f7a69; background: #140e0a; }
+QCheckBox::indicator:checked, QTableView::indicator:checked { background: #e0c9b1;
+  border-color: #e0c9b1; image: url("%MARCA%"); }
+QCheckBox::indicator:disabled, QTableView::indicator:disabled { border-color: #4d3b30; }
+QCheckBox:disabled { color: #8a7768; }
+QLabel#titulo { font-size: 13pt; font-weight: 600; } QLabel#suave { color: #b3a08f; }
+"""
+
+
+# Tema claro: cada color oscuro y su pareja.
+CLARO = dict(zip(
+    "f3e8db 1c1410 b3a08f ffffff e0c9b1 261c16 2b201a 3d2e25 574235 362821 4d3b30 433229 8a7768"
+    " 241a15 2a1b14 f0dfcd 140e0a 8f7a69 b9cf9a f2b366".split(),
+    "2e2018 f7f1ea 7a6555 1c1410 5a4030 fffdfa f8f3ed e0d3c5 e8d6c3 efe5da d3c2b1 e6d8c9 a39282"
+    " f3ece4 fff8f0 6d5040 ffffff a08b79 47702a a35a00".split()))
+_claro = False
+
+
+def tono(color: str) -> str:
+    return "#" + CLARO[color[1:]] if _claro else color
+
+
+def poner_tema(app: QApplication, tema: str) -> None:
+    global _claro
+    _claro = tema == "claro" or (tema == "auto" and app.styleHints().colorScheme() == Qt.ColorScheme.Light)
+    marca = "marca_clara.png" if _claro else "marca.png"
+    estilo = re.sub(r"#[0-9a-f]{6}\b", lambda m: tono(m[0]), ESTILO)
+    app.setStyleSheet(estilo.replace("%MARCA%", (AQUI / marca).as_posix()))
+
+
+def a_papelera(ruta: str) -> None:
+    f = QFile(ruta)
+    if not f.moveToTrash():
+        raise OSError(f.errorString())
+
+
+def carpeta_datos() -> Path:
+    if os.environ.get("MAPACHE_DATOS"):
+        return Path(os.environ["MAPACHE_DATOS"])
+    return Path(os.environ.get("APPDATA") or Path.home() / ".config") / NOMBRE
+
+
+def abrir(ruta: str) -> None:
+    QDesktopServices.openUrl(QUrl.fromLocalFile(ruta))
+
+
+def corta(ruta: str) -> str:
+    casa = str(Path.home())
+    return "~" + ruta[len(casa):] if ruta.startswith(casa + os.sep) else ruta
+
+
+# ---------- arranque con Windows ----------
+def orden(argumentos: str) -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" {argumentos}'
+    exe = Path(sys.executable).with_name("pythonw.exe")
+    return f'"{exe}" "{Path(__file__).resolve()}" {argumentos}'
+
+
+def orden_arranque() -> str:
+    return orden("--bandeja")
+
+
+def arranque_activo() -> bool:
+    if os.name != "nt":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLAVE_RUN) as k:
+            return winreg.QueryValueEx(k, NOMBRE)[0] == orden_arranque()
+    except OSError:
+        return False
+
+
+def poner_arranque(si: bool) -> None:
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLAVE_RUN) as k:
+        if si:
+            winreg.SetValueEx(k, NOMBRE, 0, winreg.REG_SZ, orden_arranque())
+        else:
+            try:
+                winreg.DeleteValue(k, NOMBRE)
+            except FileNotFoundError:
+                pass
+
+
+CLAVE_MENU = r"Software\Classes\Directory\shell\Mapache"
+
+
+def menu_activo() -> bool:
+    if os.name != "nt":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLAVE_MENU + r"\command") as k:
+            return winreg.QueryValueEx(k, "")[0] == orden('--vigilar "%V"')
+    except OSError:
+        return False
+
+
+def poner_menu(si: bool) -> None:
+    """Añade o quita «Vigilar con Mapache» al hacer clic derecho en una carpeta."""
+    import winreg
+    if si:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLAVE_MENU) as k:
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Vigilar con Mapache")
+            icono = sys.executable if getattr(sys, "frozen", False) else str(AQUI / "mapache.ico")
+            winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icono)
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLAVE_MENU + r"\command") as k:
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, orden('--vigilar "%V"'))
+    else:
+        for clave in (CLAVE_MENU + r"\command", CLAVE_MENU):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, clave)
+            except FileNotFoundError:
+                pass
+
+
+def traer_de_urraca(datos: Path) -> None:
+    """La primera versión se llamaba Urraca: conserva sus reglas, historial y arranque."""
+    vieja = datos.parent / "Urraca" / "urraca.db"
+    nueva = datos / "mapache.db"
+    if vieja.is_file() and not nueva.exists():
+        datos.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(vieja, nueva)
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLAVE_RUN, 0, winreg.KEY_ALL_ACCESS) as k:
+                winreg.DeleteValue(k, "Urraca")
+            poner_arranque(True)
+        except OSError:
+            pass                        # no estaba puesto
+
+
+class Trabajador(QThread):
+    """Único hilo que toca archivos, para que la ventana no se congele al mover algo grande."""
+    pendientes = Signal(list)
+    hecho = Signal(list)            # [(regla, ruta final)]
+    fallos = Signal(list)
+    historial = Signal()
+    importado = Signal(int, list)
+
+    def __init__(self, motor: Motor):
+        super().__init__()
+        self.motor, self.cola = motor, queue.Queue()
+
+    def pedir(self, tarea: str, dato=None) -> None:
+        self.cola.put((tarea, dato))
+
+    def run(self) -> None:
+        while True:
+            try:
+                tarea, dato = self.cola.get(timeout=2)
+            except queue.Empty:
+                tarea, dato = "ciclo", None
+            if tarea == "fin":
+                return
+            try:
+                self._hacer(tarea, dato)
+            except Exception as e:      # el vigilante no debe morir en silencio
+                if tarea != "ciclo":
+                    self.fallos.emit([f"Error inesperado: {e}"])
+                else:
+                    print("Error en el ciclo:", repr(e), file=sys.stderr)
+                    self.msleep(2000)
+
+    def _hacer(self, tarea, dato) -> None:
+        fallos, hechos = [], []
+        if tarea == "importar":
+            try:
+                self.importado.emit(*self.motor.importar_archivo(*dato))
+            except (ValueError, OSError) as e:
+                self.importado.emit(0, [str(e)])
+            self.historial.emit()
+        if tarea == "ordenar":
+            hechos, fallos = self.motor.ordenar_varios(dato)
+        elif tarea == "deshacer":
+            for id_ in dato:
+                try:
+                    self.motor.deshacer(id_)
+                except ValueError as e:
+                    fallos.append(str(e))
+            self.historial.emit()
+        pendientes, automaticos = self.motor.ciclo(todo=tarea == "todo")
+        self.pendientes.emit(pendientes)
+        if hechos or automaticos:
+            self.historial.emit()
+            self.hecho.emit(hechos + automaticos)
+        if fallos:
+            self.fallos.emit(fallos)
+
+
+class DialogoRegla(QDialog):
+    def __init__(self, padre, regla: Regla):
+        super().__init__(padre)
+        self.regla = regla
+        self.setWindowTitle("Editar regla" if regla.id else "Nueva regla")
+        self.setMinimumWidth(500)
+        self.nombre = QLineEdit(regla.nombre)
+        self.ext = QLineEdit(regla.extensiones)
+        self.ext.setPlaceholderText("pdf docx txt   (* = cualquiera)")
+        self.patron = QLineEdit(regla.patron)
+        self.patron.setPlaceholderText("Opcional. Ejemplo: factura|recibo")
+        self.accion = QComboBox()
+        self.accion.addItem("Mover a una carpeta", "mover")
+        self.accion.addItem("Cambiarle el nombre", "renombrar")
+        self.accion.addItem("Mandar a la Papelera", "papelera")
+        self.accion.addItem("Dejar donde está", "ignorar")
+        self.accion.setCurrentIndex(self.accion.findData(regla.accion))
+        self.destino = QLineEdit(regla.destino)
+        self.destino.setPlaceholderText("Documentos/{año}/{mes}")
+        self.examinar = QPushButton("Elegir…")
+        self.examinar.clicked.connect(self.elegir)
+        fila = QHBoxLayout()
+        fila.addWidget(self.destino)
+        fila.addWidget(self.examinar)
+        self.w_destino = QWidget()
+        self.w_destino.setLayout(fila)
+        fila.setContentsMargins(0, 0, 0, 0)
+        self.plantilla = QLineEdit(regla.plantilla)
+        self.plantilla.setPlaceholderText("{año}-{mes}-{dia} {nombre}")
+        self.dias = QSpinBox()
+        self.dias.setRange(0, 36500)
+        self.dias.setValue(regla.dias)
+        self.dias.setSuffix(" días")
+        self.min_mb, self.max_mb = QDoubleSpinBox(), QDoubleSpinBox()
+        for caja_mb, valor in ((self.min_mb, regla.min_mb), (self.max_mb, regla.max_mb)):
+            caja_mb.setRange(0, 10_000_000)
+            caja_mb.setDecimals(1)
+            caja_mb.setValue(valor)
+            caja_mb.setSuffix(" MB")
+        for x in (self.dias, self.min_mb, self.max_mb):
+            x.setButtonSymbols(QSpinBox.NoButtons)
+            x.setSpecialValueText("Da igual")
+        self.ayuda = QLabel()
+        self.ayuda.setObjectName("suave")
+        self.ayuda.setWordWrap(True)
+        self.ayuda.setMinimumHeight(56)
+        self.ayuda.setAlignment(Qt.AlignTop)
+        self.form = form = QFormLayout()
+        form.setSpacing(10)
+        form.addRow("Nombre", self.nombre)
+        form.addRow("Extensiones", self.ext)
+        form.addRow("El nombre contiene (regex)", self.patron)
+        form.addRow("Sin modificar desde hace", self.dias)
+        form.addRow("Tamaño mínimo", self.min_mb)
+        form.addRow("Tamaño máximo", self.max_mb)
+        form.addRow("Acción", self.accion)
+        form.addRow("Destino", self.w_destino)
+        form.addRow("Nombre nuevo", self.plantilla)
+        form.addRow("", self.ayuda)
+        botones = QDialogButtonBox()
+        guardar = botones.addButton("Guardar regla", QDialogButtonBox.AcceptRole)
+        guardar.setObjectName("principal")
+        botones.addButton("Cancelar", QDialogButtonBox.RejectRole)
+        botones.accepted.connect(self.guardar)
+        botones.rejected.connect(self.reject)
+        caja = QVBoxLayout(self)
+        caja.setContentsMargins(20, 20, 20, 20)
+        caja.setSpacing(16)
+        caja.addLayout(form)
+        caja.addWidget(botones)
+        self.accion.currentIndexChanged.connect(self.actualizar)
+        self.actualizar()
+
+    def actualizar(self) -> None:
+        a = self.accion.currentData()
+        self.form.setRowVisible(self.w_destino, a == "mover")
+        self.form.setRowVisible(self.plantilla, a == "renombrar")
+        self.ayuda.setText({
+            "mover": "Una carpeta sin ruta se crea dentro de la que se vigila. "
+                     "Puedes usar {año}, {mes}, {dia} y {extension}.",
+            "renombrar": "El archivo se queda en su carpeta y conserva la extensión. "
+                         "Puedes usar {nombre}, {año}, {mes} y {dia}.",
+            "papelera": "Si pones días, también cuenta los archivos que Mapache ya ordenó y "
+                        "no has tocado desde entonces.",
+            "ignorar": "Ninguna regla de más abajo tocará estos archivos."}[a])
+
+    def elegir(self) -> None:
+        if ruta := QFileDialog.getExistingDirectory(self, "Carpeta de destino"):
+            self.destino.setText(os.path.normpath(ruta))
+
+    def guardar(self) -> None:
+        r = Regla(self.nombre.text(), self.ext.text(), self.patron.text(), self.destino.text(),
+                  self.accion.currentData(), self.regla.activa, self.regla.id, self.regla.orden,
+                  self.min_mb.value(), self.max_mb.value(), self.dias.value(), self.plantilla.text())
+        if problema := r.validar():
+            QMessageBox.warning(self, NOMBRE, problema)
+            return
+        self.regla = r
+        self.accept()
+
+
+def tabla(columnas: list[str], estirar: int) -> QTableWidget:
+    t = QTableWidget(0, len(columnas))
+    t.setHorizontalHeaderLabels(columnas)
+    t.verticalHeader().hide()
+    t.verticalHeader().setDefaultSectionSize(36)
+    t.setShowGrid(False)
+    t.setAlternatingRowColors(True)
+    t.setSelectionBehavior(QAbstractItemView.SelectRows)
+    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    t.setWordWrap(False)
+    cab = t.horizontalHeader()
+    cab.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    cab.setHighlightSections(False)
+    for i in range(len(columnas)):
+        cab.setSectionResizeMode(i, QHeaderView.Stretch if i == estirar else QHeaderView.Interactive)
+    return t
+
+
+def celda(texto: str, pista: str = "") -> QTableWidgetItem:
+    c = QTableWidgetItem(texto)
+    c.setToolTip(pista or texto)
+    return c
+
+
+def boton(texto: str, accion, principal=False) -> QPushButton:
+    b = QPushButton(texto)
+    b.clicked.connect(lambda *_: accion())
+    if principal:
+        b.setObjectName("principal")
+    return b
+
+
+class Ventana(QMainWindow):
+    def __init__(self, motor: Motor, trabajador: Trabajador):
+        super().__init__()
+        self.motor, self.trabajador = motor, trabajador
+        self.pend, self.firma = [], None
+        self.setWindowTitle(NOMBRE)
+        self.resize(940, 600)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._pag_pendientes(), "Pendientes")
+        self.tabs.addTab(self._pag_historial(), "Historial")
+        self.tabs.addTab(self._pag_reglas(), "Reglas")
+        self.tabs.addTab(self._pag_ajustes(), "Carpetas")
+        self.tabs.addTab(self._pag_opciones(), "Ajustes")
+        self.setCentralWidget(self.tabs)
+        trabajador.pendientes.connect(self.ver_pendientes)
+        trabajador.historial.connect(self.ver_historial)
+        trabajador.importado.connect(self._importado)
+        self.ver_pendientes([])
+        self.ver_historial()
+        self.ver_reglas()
+        self.ver_carpetas()
+
+    @staticmethod
+    def _pagina(*partes) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(20, 16, 20, 20)
+        v.setSpacing(12)
+        for p in partes:
+            if isinstance(p, list):
+                h = QHBoxLayout()
+                for x in p:
+                    h.addStretch() if x is None else h.addWidget(x)
+                v.addLayout(h)
+            else:
+                v.addWidget(p)
+        return w
+
+    # ---------- pendientes ----------
+    def _pag_pendientes(self) -> QWidget:
+        self.resumen = QLabel()
+        self.resumen.setObjectName("titulo")
+        self.t_pend = tabla(["Archivo", "Regla", "Irá a", "Estado"], 0)
+        for col, ancho in ((1, 200), (2, 200), (3, 190)):
+            self.t_pend.setColumnWidth(col, ancho)
+        self.t_pend.itemChanged.connect(self._contar)
+        self.b_ordenar = boton("Ordenar", self.ordenar, True)
+        self.b_todos = boton("Marcar todos", lambda: self._marcar(True))
+        self.b_ninguno = boton("Desmarcar", lambda: self._marcar(False))
+        return self._pagina([self.resumen, None, self.b_todos, self.b_ninguno, self.b_ordenar],
+                            self.t_pend)
+
+    def ver_pendientes(self, pend: list) -> None:
+        firma = [(p.ruta, p.destino, p.nombre, p.regla, p.lista, p.aviso) for p in pend]
+        if firma == self.firma:
+            return                      # nada nuevo: no se pierde la selección
+        quitados = {self.pend[f].ruta for f in range(self.t_pend.rowCount())
+                    if self.pend[f].lista and not self.pend[f].aviso
+                    and self.t_pend.item(f, 0).checkState() != Qt.Checked}
+        self.firma, self.pend = firma, pend
+        self.t_pend.blockSignals(True)
+        self.t_pend.setRowCount(len(pend))
+        for f, p in enumerate(pend):
+            c = celda(os.path.basename(p.ruta), p.ruta)
+            c.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable
+                       | (Qt.ItemIsUserCheckable if p.lista else Qt.NoItemFlags))
+            marcado = p.lista and not p.aviso and p.ruta not in quitados
+            c.setCheckState(Qt.Checked if marcado else Qt.Unchecked)
+            self.t_pend.setItem(f, 0, c)
+            self.t_pend.setItem(f, 1, celda(p.regla))
+            carpeta = os.path.dirname(p.ruta)
+            if p.accion == "papelera":
+                ira, pista = "Papelera", "Se puede recuperar desde la Papelera de Windows"
+            elif p.accion == "renombrar":
+                ira = pista = f"Se llamará {p.nombre}"
+            else:
+                dentro = p.destino.startswith(carpeta + os.sep)
+                ira, pista = os.path.relpath(p.destino, carpeta) if dentro else corta(p.destino), p.destino
+            self.t_pend.setItem(f, 2, celda(ira, pista))
+            e = celda(p.aviso or ("Listo" if p.lista else "Esperando a que termine"))
+            e.setForeground(QColor(tono("#f2b366" if p.aviso else "#b9cf9a" if p.lista else "#b3a08f")))
+            self.t_pend.setItem(f, 3, e)
+        self.t_pend.blockSignals(False)
+        n = len(pend)
+        self.resumen.setText("Todo en su sitio" if not n else
+                             "1 archivo por ordenar" if n == 1 else f"{n} archivos por ordenar")
+        self._contar()
+
+    def _marcados(self) -> list:
+        return [p for f, p in enumerate(self.pend)
+                if p.lista and self.t_pend.item(f, 0).checkState() == Qt.Checked]
+
+    def _contar(self, *_) -> None:
+        n = len(self._marcados())
+        self.b_ordenar.setText(f"Ordenar {n}" if n else "Ordenar")
+        self.b_ordenar.setEnabled(n > 0)
+        self.b_todos.setEnabled(bool(self.pend))
+        self.b_ninguno.setEnabled(n > 0)
+
+    def _marcar(self, si: bool) -> None:
+        for f, p in enumerate(self.pend):
+            if p.lista:
+                self.t_pend.item(f, 0).setCheckState(Qt.Checked if si else Qt.Unchecked)
+
+    def ordenar(self) -> None:
+        self.b_ordenar.setEnabled(False)
+        self.trabajador.pedir("ordenar", self._marcados())
+
+    # ---------- historial ----------
+    def _pag_historial(self) -> QWidget:
+        self.t_hist = tabla(["Cuándo", "Archivo", "Ahora está en", "Regla"], 1)
+        for col, ancho in ((0, 150), (2, 270), (3, 200)):
+            self.t_hist.setColumnWidth(col, ancho)
+        self.t_hist.itemSelectionChanged.connect(self._sel_hist)
+        self.t_hist.doubleClicked.connect(lambda *_: self.abrir_hist())
+        self.b_abrir = boton("Abrir carpeta", self.abrir_hist)
+        self.b_deshacer = boton("Deshacer", self.deshacer, True)
+        t = QLabel("Movimientos")
+        t.setObjectName("titulo")
+        return self._pagina([t, None, self.b_abrir, self.b_deshacer], self.t_hist)
+
+    def ver_historial(self) -> None:
+        filas = self.motor.historial()
+        self.t_hist.setRowCount(len(filas))
+        for f, h in enumerate(filas):
+            tirado = h["accion"] == "papelera"
+            donde = os.path.dirname(h["origen"] if h["deshecho"] else h["destino"])
+            datos = (f"{datetime.fromisoformat(h['fecha']):%d/%m/%Y %H:%M}",
+                     os.path.basename(h["destino"]), "Papelera de Windows" if tirado else corta(donde),
+                     "Deshecho" if h["deshecho"] else h["regla"])
+            for c, texto in enumerate(datos):
+                it = celda(texto)
+                if h["deshecho"]:
+                    it.setForeground(QColor(tono("#b3a08f")))
+                it.setData(Qt.UserRole, (h["id"], bool(h["deshecho"]) or tirado, donde))
+                self.t_hist.setItem(f, c, it)
+        self._sel_hist()
+
+    def _elegidos(self) -> list[tuple]:
+        return [self.t_hist.item(i.row(), 0).data(Qt.UserRole)
+                for i in self.t_hist.selectionModel().selectedRows()]
+
+    def _sel_hist(self) -> None:
+        e = self._elegidos()
+        self.b_abrir.setEnabled(len(e) == 1)
+        n = sum(not x[1] for x in e)
+        self.b_deshacer.setEnabled(n > 0)
+        self.b_deshacer.setText(f"Deshacer {n}" if n > 1 else "Deshacer")
+
+    def abrir_hist(self) -> None:
+        if e := self._elegidos():
+            if e[0][2] == "Papelera":
+                if os.name == "nt":
+                    os.startfile("shell:RecycleBinFolder")
+            else:
+                abrir(e[0][2])
+
+    def deshacer(self) -> None:
+        self.trabajador.pedir("deshacer", [x[0] for x in self._elegidos() if not x[1]])
+
+    # ---------- reglas ----------
+    def _pag_reglas(self) -> QWidget:
+        self.t_reglas = tabla(["Regla", "Extensiones", "Condiciones", "Qué hace"], 1)
+        self.t_reglas.setSelectionMode(QAbstractItemView.SingleSelection)
+        for col, ancho in ((0, 220), (2, 190), (3, 200)):
+            self.t_reglas.setColumnWidth(col, ancho)
+        self.t_reglas.itemChanged.connect(self._activar)
+        self.t_reglas.itemSelectionChanged.connect(self._sel_regla)
+        self.t_reglas.doubleClicked.connect(lambda *_: self.editar())
+        self.b_regla = [boton("Subir", lambda: self.mover_regla(-1)),
+                        boton("Bajar", lambda: self.mover_regla(1)),
+                        boton("Editar", self.editar), boton("Borrar", self.borrar)]
+        mas = QPushButton("Más")
+        menu = QMenu(mas)
+        menu.addAction("Exportar reglas…", self.exportar)
+        menu.addAction("Importar reglas…", self.importar)
+        mas.setMenu(menu)
+        t = QLabel("Se aplica la primera regla que coincida")
+        t.setObjectName("suave")
+        return self._pagina([t, None, *self.b_regla, mas, boton("Nueva regla", self.nueva, True)],
+                            self.t_reglas)
+
+    def ver_reglas(self, elegir: int | None = None) -> None:
+        self.reglas = self.motor.reglas()
+        self.t_reglas.blockSignals(True)
+        self.t_reglas.clearSelection()
+        self.t_reglas.setRowCount(len(self.reglas))
+        for f, r in enumerate(self.reglas):
+            c = celda(r.nombre)
+            c.setFlags(c.flags() | Qt.ItemIsUserCheckable)
+            c.setCheckState(Qt.Checked if r.activa else Qt.Unchecked)
+            self.t_reglas.setItem(f, 0, c)
+            self.t_reglas.setItem(f, 1, celda(r.extensiones))
+            cond = [r.patron, r.dias and f"más de {r.dias} días", r.min_mb and f"desde {r.min_mb:g} MB",
+                    r.max_mb and f"hasta {r.max_mb:g} MB"]
+            self.t_reglas.setItem(f, 2, celda(", ".join(c for c in cond if c)))
+            self.t_reglas.setItem(f, 3, celda({
+                "mover": corta(r.destino), "renombrar": f"Renombrar: {r.plantilla}",
+                "papelera": "Mandar a la Papelera", "ignorar": "Dejar donde está"}[r.accion]))
+        self.t_reglas.blockSignals(False)
+        for f, r in enumerate(self.reglas):
+            if r.id == elegir:
+                self.t_reglas.selectRow(f)
+        self._sel_regla()
+
+    def _regla(self) -> Regla | None:
+        filas = self.t_reglas.selectionModel().selectedRows()
+        return self.reglas[filas[0].row()] if filas else None
+
+    def _sel_regla(self) -> None:
+        for b in self.b_regla:
+            b.setEnabled(self._regla() is not None)
+
+    def _activar(self, c: QTableWidgetItem) -> None:
+        if c.column() == 0:
+            r = self.reglas[c.row()]
+            r.activa = c.checkState() == Qt.Checked
+            self.motor.guardar_regla(r)
+            self.trabajador.pedir("ciclo")
+
+    def mover_regla(self, pasos: int) -> None:
+        if r := self._regla():
+            self.motor.subir_regla(r.id, pasos)
+            self.ver_reglas(r.id)
+            self.trabajador.pedir("ciclo")
+
+    def _dialogo(self, regla: Regla) -> None:
+        d = DialogoRegla(self, regla)
+        if d.exec():
+            self.motor.guardar_regla(d.regla)
+            self.ver_reglas(d.regla.id)
+            self.trabajador.pedir("ciclo")
+
+    def exportar(self) -> None:
+        ruta, _ = QFileDialog.getSaveFileName(self, "Exportar reglas", "reglas-mapache.json", "Reglas (*.json)")
+        if ruta:
+            try:
+                self.motor.exportar_reglas(ruta)
+            except OSError as e:
+                QMessageBox.warning(self, NOMBRE, f"No se ha podido guardar: {e.strerror}")
+
+    def importar(self) -> None:
+        ruta, _ = QFileDialog.getOpenFileName(self, "Importar reglas", "", "Reglas (*.json)")
+        if not ruta:
+            return
+        que = elegir(self, "¿Qué hacemos con las reglas que ya tienes?",
+                     ["Conservarlas y añadir", "Sustituirlas"])
+        if que is None:
+            return
+        try:
+            self.motor.importar_reglas(ruta, que == 1)
+        except ValueError as e:
+            QMessageBox.warning(self, NOMBRE, str(e))
+        self.ver_reglas()
+        self.trabajador.pedir("ciclo")
+
+    def nueva(self) -> None:
+        self._dialogo(Regla(""))
+
+    def editar(self) -> None:
+        if r := self._regla():
+            self._dialogo(r)
+
+    def borrar(self) -> None:
+        r = self._regla()
+        if r and preguntar(self, f"¿Borrar la regla «{r.nombre}»?", "Borrar regla"):
+            self.motor.borrar_regla(r.id)
+            self.ver_reglas()
+            self.trabajador.pedir("ciclo")
+
+    # ---------- carpetas y ajustes ----------
+    def _pag_ajustes(self) -> QWidget:
+        self.t_carp = tabla(["Carpeta vigilada", "Modo"], 0)
+        self.t_carp.setColumnWidth(1, 230)
+        self.t_carp.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.t_carp.verticalHeader().setDefaultSectionSize(44)
+        self.t_carp.itemSelectionChanged.connect(
+            lambda: self.b_quitar.setEnabled(bool(self.t_carp.selectedItems())))
+        self.b_quitar = boton("Dejar de vigilar", self.quitar_carpeta)
+        self.b_quitar.setEnabled(False)
+        self.b_importar = boton("Importar comprimido", self.importar_zip)
+        self.b_importar.setToolTip("Extrae un .zip o .tar.gz, como los de Google Takeout, y ordena lo de dentro")
+        t = QLabel("Carpetas")
+        t.setObjectName("titulo")
+        return self._pagina([t, None, self.b_quitar, self.b_importar,
+                             boton("Vigilar otra carpeta", self.nueva_carpeta, True)], self.t_carp)
+
+    def _pag_opciones(self) -> QWidget:
+        espera = QSpinBox()
+        espera.setRange(3, 86400)
+        espera.setSuffix(" segundos")
+        espera.setButtonSymbols(QSpinBox.NoButtons)
+        espera.setMaximumWidth(140)
+        espera.setValue(int(self.motor.ajuste("espera")))
+        espera.valueChanged.connect(lambda v: self.motor.poner_ajuste("espera", str(v)))
+        avisos = QCheckBox("Avisar cuando ordene algo en automático")
+        avisos.setChecked(self.motor.ajuste("avisos") == "1")
+        avisos.toggled.connect(lambda v: self.motor.poner_ajuste("avisos", str(int(v))))
+        self.c_arranque = QCheckBox("Abrir al iniciar Windows")
+        self.c_arranque.setEnabled(os.name == "nt")
+        self.c_arranque.setChecked(arranque_activo())
+        self.c_arranque.toggled.connect(self._arranque)
+        ignorar = QPlainTextEdit(self.motor.ajuste("ignorar"))
+        ignorar.setFixedHeight(84)
+        ignorar.setPlaceholderText("Uno por línea: *.torrent, no-tocar*")
+        ignorar.textChanged.connect(
+            lambda: self.motor.poner_ajuste("ignorar", ignorar.toPlainText()))
+        self.horas = QLineEdit(self.motor.ajuste("horas"))
+        self.horas.setPlaceholderText("Nunca. Ejemplo: 14:00, 21:30")
+        self.horas.setToolTip("A esas horas se ordenan también las carpetas en modo revisar")
+        self.horas.editingFinished.connect(self._horas)
+        tema = QComboBox()
+        for k, texto in (("auto", "Como Windows"), ("oscuro", "Oscuro"), ("claro", "Claro")):
+            tema.addItem(texto, k)
+        tema.setCurrentIndex(tema.findData(self.motor.ajuste("tema")))
+        tema.activated.connect(lambda *_: self._tema(tema.currentData()))
+        for x in (self.horas, tema):
+            x.setMaximumWidth(300)
+        self.c_menu = QCheckBox("Añadir «Vigilar con Mapache» al clic derecho en las carpetas")
+        self.c_menu.setEnabled(os.name == "nt")
+        self.c_menu.setChecked(menu_activo())
+        self.c_menu.toggled.connect(self._menu)
+        ajustes = QWidget()
+        form = QFormLayout(ajustes)
+        form.setContentsMargins(0, 8, 0, 0)
+        form.setSpacing(12)
+        form.addRow("Esperar sin cambios durante", espera)
+        form.addRow("Ordenar lo pendiente a las", self.horas)
+        form.addRow("No tocar nunca", ignorar)
+        form.addRow("Tema", tema)
+        form.addRow("", avisos)
+        form.addRow("", self.c_arranque)
+        form.addRow("", self.c_menu)
+        pagina = self._pagina(ajustes)
+        pagina.layout().addStretch()
+        return pagina
+
+    def _horas(self) -> None:
+        try:
+            texto = ", ".join(leer_horas(self.horas.text()))
+        except ValueError:
+            texto = self.motor.ajuste("horas")
+            QMessageBox.warning(self, NOMBRE, "Escribe las horas así: 14:00, 21:30")
+        self.horas.setText(texto)
+        self.motor.poner_ajuste("horas", texto)
+
+    def _tema(self, tema: str) -> None:
+        self.motor.poner_ajuste("tema", tema)
+        self.repintar()
+
+    def repintar(self) -> None:
+        poner_tema(QApplication.instance(), self.motor.ajuste("tema"))
+        self.firma = None
+        self.ver_pendientes(self.pend)
+        self.ver_historial()
+
+    def _menu(self, si: bool) -> None:
+        try:
+            poner_menu(si)
+        except OSError as e:
+            QMessageBox.warning(self, NOMBRE, f"Windows no ha dejado cambiar el menú: {e}")
+
+    def importar_zip(self) -> None:
+        carpetas = list(self.motor.carpetas())
+        if not carpetas:
+            QMessageBox.information(self, NOMBRE, "Primero elige una carpeta que vigilar.")
+            return
+        f = self.t_carp.currentRow()
+        destino = self.t_carp.item(f, 0).data(Qt.UserRole) if f >= 0 else carpetas[0]
+        ruta, _ = QFileDialog.getOpenFileName(self, f"Se ordenará en {corta(destino)}", destino,
+                                              "Comprimidos (*.zip *.tgz *.tar.gz *.tar)")
+        if ruta:
+            self.b_importar.setEnabled(False)
+            self.b_importar.setText("Importando…")
+            self.trabajador.pedir("importar", (ruta, destino))
+
+    def _importado(self, n: int, fallos: list) -> None:
+        self.b_importar.setEnabled(True)
+        self.b_importar.setText("Importar comprimido")
+        texto = f"{n} archivos importados y ordenados." if n != 1 else "1 archivo importado y ordenado."
+        if fallos:
+            texto = (texto + "\n\nNo se pudieron importar:\n" if n else "") + "\n".join(fallos[:10])
+            if len(fallos) > 10:
+                texto += f"\n…y {len(fallos) - 10} más"
+        QMessageBox.information(self, NOMBRE, texto)
+
+    def _arranque(self, si: bool) -> None:
+        try:
+            poner_arranque(si)
+        except OSError as e:
+            QMessageBox.warning(self, NOMBRE, f"Windows no ha dejado cambiar el arranque: {e}")
+
+    def ver_carpetas(self) -> None:
+        carpetas = self.motor.carpetas()
+        self.t_carp.setRowCount(len(carpetas))
+        for f, (ruta, modo) in enumerate(carpetas.items()):
+            existe = os.path.isdir(ruta)
+            c = celda(corta(ruta) if existe else f"{corta(ruta)}  (no se encuentra)", ruta)
+            c.setData(Qt.UserRole, ruta)
+            self.t_carp.setItem(f, 0, c)
+            combo = QComboBox()
+            for k, texto in MODOS:
+                combo.addItem(texto, k)
+            combo.setCurrentIndex(combo.findData(modo))
+            combo.activated.connect(lambda _, r=ruta, x=combo: self.cambiar_modo(r, x))
+            self.t_carp.setCellWidget(f, 1, combo)
+
+    def cambiar_modo(self, ruta: str, combo: QComboBox) -> None:
+        if not self.aplicar_modo(ruta, combo.currentData()):
+            combo.setCurrentIndex(combo.findData(self.motor.carpetas()[ruta]))
+
+    def aplicar_modo(self, ruta: str, modo: str) -> bool:
+        """Cambia el modo. Al pasar a automático pregunta qué hacer con lo que ya hay."""
+        n = sum(os.path.dirname(p.ruta) == ruta for p in self.pend)
+        try:
+            if modo == "auto" and self.motor.carpetas().get(ruta) != "auto":
+                que = 0
+                if n:
+                    que = elegir(self, f"En {corta(ruta)} ya hay {n} "
+                                 f"{'archivo' if n == 1 else 'archivos'} por ordenar. ¿Qué hacemos con ellos?"
+                                 "\n\nLo que se mueva se puede deshacer desde el Historial.",
+                                 ["Ordenarlos ahora", "Solo los nuevos"])
+                    if que is None:
+                        return False
+                self.motor.solo_nuevos(ruta, que == 1)
+            elif modo == "revisar":
+                self.motor.solo_nuevos(ruta, False)
+        except OSError as e:
+            QMessageBox.warning(self, NOMBRE, f"No se puede leer esa carpeta: {e.strerror}")
+            return False
+        self.motor.poner_carpeta(ruta, modo)
+        self.trabajador.pedir("ciclo")
+        return True
+
+    def preguntar_modo(self) -> None:
+        """La primera vez, ofrece que trabaje solo."""
+        if self.motor.ajuste("preguntado"):
+            return
+        self.motor.poner_ajuste("preguntado", "1")
+        carpeta = next((c for c, m in self.motor.carpetas().items() if m == "revisar"), None)
+        if carpeta and elegir(self, f"¿Cómo quieres que ordene {corta(carpeta)}?\n\n"
+                              "En automático mueve cada archivo en cuanto llega. En modo revisar te enseña "
+                              "el plan y espera a que lo apruebes. Puedes cambiarlo en Carpetas.",
+                              ["Automático", "Revisar"], cancelar=False) == 0:
+            self.aplicar_modo(carpeta, "auto")
+            self.ver_carpetas()
+
+    def nueva_carpeta(self) -> None:
+        if ruta := QFileDialog.getExistingDirectory(self, "Carpeta que quieres vigilar"):
+            self.vigilar(ruta)
+
+    def vigilar(self, ruta: str) -> None:
+        ruta = os.path.abspath(ruta)
+        if not os.path.isdir(ruta):
+            return
+        if carpeta_peligrosa(ruta):
+            QMessageBox.warning(self, NOMBRE, f"{ruta} es un disco entero o una carpeta del sistema. "
+                                "Ordenarla podría romper programas, así que elige otra.")
+            return
+        if ruta not in self.motor.carpetas():
+            self.motor.poner_carpeta(ruta, "revisar")
+            self.trabajador.pedir("ciclo")
+        self.ver_carpetas()
+        self.tabs.setCurrentIndex(3)
+
+    def quitar_carpeta(self) -> None:
+        f = self.t_carp.currentRow()
+        if f >= 0:
+            self.motor.quitar_carpeta(self.t_carp.item(f, 0).data(Qt.UserRole))
+            self.t_carp.clearSelection()
+            self.ver_carpetas()
+            self.trabajador.pedir("ciclo")
+
+    def mostrar(self) -> None:
+        self.showNormal() if self.isMinimized() else self.show()
+        self.raise_()
+        self.activateWindow()
+
+
+def preguntar(padre, texto: str, accion: str) -> bool:
+    m = QMessageBox(QMessageBox.Question, NOMBRE, texto, parent=padre)
+    si = m.addButton(accion, QMessageBox.AcceptRole)
+    no = m.addButton("Cancelar", QMessageBox.RejectRole)
+    m.setDefaultButton(no)
+    m.exec()
+    return m.clickedButton() is si
+
+
+def elegir(padre, texto: str, opciones: list[str], cancelar=True) -> int | None:
+    """Pregunta con un botón por opción. Devuelve la elegida, o None si se cancela."""
+    m = QMessageBox(QMessageBox.Question, NOMBRE, texto, parent=padre)
+    botones = [m.addButton(o, QMessageBox.AcceptRole) for o in opciones]
+    if cancelar:
+        m.addButton("Cancelar", QMessageBox.RejectRole)
+    m.exec()
+    return botones.index(m.clickedButton()) if m.clickedButton() in botones else None
+
+
+class Aplicacion(QObject):
+    def __init__(self, app: QApplication, motor: Motor):
+        super().__init__()
+        self.app, self.motor, self.ultima = app, motor, ""
+        motor.a_papelera = a_papelera
+        self.trabajador = Trabajador(motor)
+        self.ventana = Ventana(motor, self.trabajador)
+        self.bandeja = QSystemTrayIcon(app.windowIcon(), self)
+        self.menu = QMenu()
+        for texto, accion in (("Abrir Mapache", self.ventana.mostrar), ("Ordenar ahora", lambda: self.trabajador.pedir("todo")),
+                              (None, None), ("Salir", self.salir)):
+            if texto is None:
+                self.menu.addSeparator()
+            else:
+                a = QAction(texto, self)
+                a.triggered.connect(lambda *_, f=accion: f())
+                self.menu.addAction(a)
+        self.bandeja.setContextMenu(self.menu)
+        self.bandeja.activated.connect(
+            lambda r: self.ventana.mostrar() if r == QSystemTrayIcon.Trigger else None)
+        self.bandeja.messageClicked.connect(lambda: self.ultima and abrir(self.ultima))
+        self.bandeja.show()
+        self.trabajador.pendientes.connect(self._pista)
+        self.trabajador.hecho.connect(self._avisar)
+        self.trabajador.fallos.connect(self._fallos)
+        # Sin bandeja, cerrar la ventana debe cerrar el programa.
+        app.setQuitOnLastWindowClosed(not QSystemTrayIcon.isSystemTrayAvailable())
+        app.aboutToQuit.connect(self._parar)
+        self.trabajador.start()
+        self.trabajador.pedir("ciclo")
+
+    def _pista(self, pend: list) -> None:
+        self.bandeja.setToolTip(f"{NOMBRE}: {len(pend)} por ordenar" if pend else NOMBRE)
+
+    def _avisar(self, hechos: list) -> None:
+        ultima = os.path.dirname(hechos[-1][1])
+        self.ultima = "" if ultima == "Papelera" else ultima
+        if self.motor.ajuste("avisos") != "1" or self.ventana.isActiveWindow():
+            return
+        texto = (f"{os.path.basename(hechos[0][1])} → {os.path.basename(ultima)}"
+                 if len(hechos) == 1 else f"{len(hechos)} archivos ordenados")
+        self.bandeja.showMessage(NOMBRE, texto + ("\nPulsa para abrir la carpeta" if self.ultima else ""),
+                                 self.app.windowIcon(), 5000)
+
+    def _fallos(self, fallos: list) -> None:
+        extra = f"\n…y {len(fallos) - 10} más" if len(fallos) > 10 else ""
+        QMessageBox.warning(self.ventana, NOMBRE, "\n".join(fallos[:10]) + extra)
+
+    def _parar(self) -> None:
+        self.trabajador.pedir("fin")
+        self.trabajador.wait()          # deja terminar el movimiento en curso
+
+    def salir(self) -> None:
+        self.bandeja.hide()
+        self.app.quit()
+
+
+def main() -> int:
+    if os.name == "nt":                 # icono propio en la barra de tareas
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("hvalles.mapache")
+    app = QApplication(sys.argv)
+    app.setApplicationName(NOMBRE)
+    app.setStyle("Fusion")
+    app.setWindowIcon(QIcon(str(AQUI / "mapache.ico")))
+
+    # Una sola copia: si ya hay una abierta, se le pide que enseñe la ventana.
+    canal = f"mapache-{os.environ.get('USERNAME') or os.environ.get('USER') or 'u'}"
+    vigilar = sys.argv[sys.argv.index("--vigilar") + 1:][:1] if "--vigilar" in sys.argv else []
+    s = QLocalSocket()
+    s.connectToServer(canal)
+    if s.waitForConnected(300):
+        s.write("".join(vigilar).encode() + b"\n")
+        s.waitForBytesWritten(1000)
+        s.waitForDisconnected(2000)
+        return 0
+    QLocalServer.removeServer(canal)
+    servidor = QLocalServer()
+    servidor.listen(canal)
+
+    descargas = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+    traer_de_urraca(carpeta_datos())
+    motor = Motor(carpeta_datos() / "mapache.db", descargas)
+    poner_tema(app, motor.ajuste("tema"))
+    a = Aplicacion(app, motor)
+    app.styleHints().colorSchemeChanged.connect(
+        lambda *_: motor.ajuste("tema") == "auto" and a.ventana.repintar())
+
+    def recibir() -> None:
+        c = servidor.nextPendingConnection()
+        c.waitForReadyRead(500)
+        ruta = bytes(c.readAll().data()).decode(errors="replace").strip()
+        c.disconnectFromServer()
+        a.ventana.mostrar()
+        if ruta:
+            a.ventana.vigilar(ruta)
+
+    servidor.newConnection.connect(recibir)
+    if "--bandeja" not in sys.argv or not QSystemTrayIcon.isSystemTrayAvailable():
+        a.ventana.mostrar()
+        if vigilar:
+            a.ventana.vigilar(vigilar[0])
+        QTimer.singleShot(1500, a.ventana.preguntar_modo)
+    codigo = app.exec()
+    motor.cerrar()
+    return codigo
+
+
+if __name__ == "__main__":
+    sys.exit(main())

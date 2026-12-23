@@ -1,0 +1,49 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write     # para publicar la versión
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements.txt pyinstaller pytest
+      - name: Pruebas
+        run: python -m pytest -q
+      - name: Crear el programa
+        run: >
+          python -m PyInstaller --noconfirm --windowed --name Mapache --icon mapache.ico
+          --add-data "mapache.ico;." --add-data "marca.png;." --add-data "marca_clara.png;." mapache.py
+      - name: Comprobar que arranca
+        shell: pwsh
+        run: |
+          $env:MAPACHE_DATOS = "$env:RUNNER_TEMP\datos"
+          $p = Start-Process dist\Mapache\Mapache.exe -ArgumentList "--bandeja" -PassThru
+          Start-Sleep 10
+          if ($p.HasExited) { throw "Mapache se ha cerrado solo (codigo $($p.ExitCode))" }
+          if (-not (Test-Path "$env:MAPACHE_DATOS\mapache.db")) { throw "No ha creado sus datos" }
+          Stop-Process $p
+      - name: Comprimir
+        shell: pwsh
+        run: Compress-Archive dist\Mapache Mapache-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mapache-Windows
+          path: Mapache-Windows.zip
+      - name: Publicar la versión
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: gh release create $env:GITHUB_REF_NAME Mapache-Windows.zip --title "Mapache $env:GITHUB_REF_NAME" --generate-notes
