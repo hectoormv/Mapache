@@ -1,76 +1,103 @@
+<div align="center">
+
+<img src="capturas/icono.png" width="120" alt="Icono de Mapache">
+
 # Mapache
 
-Ordena tus carpetas desde la bandeja del sistema de Windows. Mira qué archivos llegan a Descargas (o a
-las carpetas que elijas) y los coloca según tus reglas. Tus archivos no salen de tu PC. Lo
-único que consulta en internet es si hay una versión nueva en GitHub, y se puede desactivar en Ajustes.
+**Ordena tu carpeta de Descargas solo, desde la bandeja de Windows.**
 
-![Archivos pendientes de ordenar](capturas/pendientes.png)
+[![Windows](https://github.com/hectoormv/Mapache/actions/workflows/windows.yml/badge.svg)](https://github.com/hectoormv/Mapache/actions/workflows/windows.yml)
+[![Versión](https://img.shields.io/github/v/release/hectoormv/Mapache?label=versi%C3%B3n&color=fbbf24)](https://github.com/hectoormv/Mapache/releases/latest)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-fbbf24)](LICENSE)
 
-<img src="capturas/panel.png" width="300" alt="Panel rápido de la bandeja">
+[**Descargar para Windows**](https://github.com/hectoormv/Mapache/releases/latest/download/Mapache-Windows.zip)
 
-## Instalarla
+<img src="capturas/panel.png" width="300" alt="Panel rápido con el resumen de la semana">
 
-Descarga `Mapache-Windows.zip` de la
-[última versión](https://github.com/hectoormv/mapache/releases/latest), descomprímelo donde quieras
-tenerla y abre `Mapache.exe`. El programa no está firmado, así que Windows puede avisar la primera vez.
+</div>
 
-**Desde el código:** con [Python](https://www.python.org/downloads/) 3.10 o posterior, doble clic en
-`iniciar.bat`. Para crear tu propio `.exe`, `crear_exe.bat`.
+## Qué hace
 
-Cerrar la ventana la deja en la bandeja. Para apagarla: clic derecho en el icono > Salir.
+- **Ordena solo:** mira lo que llega a Descargas, o a las carpetas que elijas, y lo coloca según tus reglas.
+- **O te pregunta antes:** en modo revisar te enseña a dónde iría cada archivo y tú das el visto bueno.
+- **Se puede deshacer:** cada movimiento queda en el historial.
+- **Va con cuidado:** no sobrescribe nada, espera a que terminen las descargas y nunca mueve solo un
+  `factura.pdf.exe`.
+- **Limpia:** puede mandar a la Papelera, por ejemplo, los instaladores de hace más de 30 días.
+- **Se actualiza con un clic** desde el panel.
 
-## Cómo decide
+![Ventana con los archivos pendientes](capturas/pendientes.png)
 
-1. Cada 2 segundos mira las carpetas vigiladas (no entra en las subcarpetas).
-2. Se salta descargas a medias, archivos vacíos, ocultos, de sistema y los de «No tocar nunca».
-3. Espera a que el archivo lleve unos segundos sin cambiar.
-4. Aplica la primera regla que coincide. Lo que no encaja en ninguna va a `Otros`.
-5. Lo mueve sin sobrescribir nada (`nombre (1).ext`) y lo apunta para poder deshacerlo.
+## Instalación
 
-Los `factura.pdf.exe` nunca se mueven solos: se quedan en Pendientes con un aviso.
+1. Descarga [`Mapache-Windows.zip`](https://github.com/hectoormv/Mapache/releases/latest/download/Mapache-Windows.zip).
+2. Descomprímelo donde quieras tenerlo. La carpeta tiene que quedarse entera.
+3. Abre `Mapache.exe`.
+
+El programa no está firmado, así que Windows puede avisar la primera vez. Si usas otro organizador de
+archivos en la misma carpeta, ciérralo antes.
+
+Clic en el icono de la bandeja para el panel; clic derecho para salir.
+
+## Modos
 
 | Modo | Qué hace |
 |---|---|
 | Automático | Ordena en cuanto el archivo está listo |
-| Revisar antes de mover | Te enseña el plan y tú das el visto bueno |
+| Revisar antes de mover | Te enseña el plan y espera a que lo apruebes |
 | En pausa | No mira esa carpeta |
+
+«Ordenar ahora» y las horas programadas ordenan también las carpetas en modo revisar.
 
 ## Reglas
 
+![Lista de reglas](capturas/reglas.png)
+
+Se aplica la primera regla que coincide, de arriba abajo. Lo que no encaja en ninguna va a `Otros`.
+
 - **Condiciones:** extensión, nombre (regex), tamaño y días sin modificar. Se tienen que cumplir todas.
 - **Acciones:** mover, cambiar el nombre, mandar a la Papelera o dejar donde está.
-- Los destinos y nombres pueden llevar fecha (`Facturas/{año}/{mes}`): es la de modificación del archivo.
-- Una regla de Papelera con días cuenta también los archivos que Mapache ya ordenó y no has tocado.
-  Ejemplo: extensiones `exe msi`, 30 días. Tiene que estar por encima de «Instaladores».
-- Lo que va a la Papelera se recupera desde la Papelera de Windows, no desde el Historial.
-- En Reglas > Más se exportan e importan en un `.json`.
+- **Fechas:** `Facturas/{año}/{mes}` usa la fecha de modificación del archivo.
 
-## Otras funciones
+<details>
+<summary>Ejemplo: limpiar instaladores viejos</summary>
 
-- **Panel rápido:** clic en el icono de la bandeja. Ordenar ahora, abrir la carpeta y resumen de 7 días.
-- **Actualizaciones:** si hay una versión nueva, el panel lo avisa y la instala con un clic. Con
-  `iniciar.bat` solo te lleva a la descarga.
-- **Ordenar a unas horas** (Ajustes): ordena también las carpetas en modo revisar. Mapache debe estar abierto.
-- **Importar comprimido** (Carpetas): reparte el contenido de un `.zip` o `.tar.gz`, como los de Google Takeout.
-- **Clic derecho en una carpeta** > Vigilar con Mapache: se activa en Ajustes. En Windows 11 sale en
+Crea una regla con extensiones `exe msi`, 30 días y la acción «Mandar a la Papelera», y súbela por encima
+de «Instaladores». Cuenta también los que Mapache ya ordenó y no has tocado desde entonces. Lo que va a la
+Papelera se recupera desde la Papelera de Windows, no desde el Historial.
+
+</details>
+
+## Más funciones
+
+- Ordenar lo pendiente a unas horas fijas, mientras Mapache esté abierto.
+- Importar un `.zip` o `.tar.gz`, como los de Google Takeout, y repartir su contenido.
+- «Vigilar con Mapache» al hacer clic derecho en una carpeta. Se activa en Ajustes; en Windows 11 sale en
   «Mostrar más opciones».
+- Exportar e importar reglas, tema claro u oscuro y animaciones que se pueden quitar.
 
-## Publicar una versión
+## Privacidad
 
-Cambia `VERSION` en `mapache.py`, súbelo y crea la etiqueta (`git tag v2.1`, `git push origin v2.1`).
-GitHub pasa las pruebas, crea el `.exe` y publica la versión.
+Tus archivos no salen de tu PC. Lo único que Mapache consulta en internet es si hay una versión nueva en
+GitHub, una vez al día, y se puede quitar en Ajustes. Los datos están en `%APPDATA%\Mapache`.
 
-## El código
+## Para desarrollar
 
-- `motor.py`: reglas, movimientos, historial y deshacer. No sabe nada de la interfaz.
-- `mapache.py`: ventana, bandeja, avisos y arranque con Windows.
-- `actualizar.py`: instala las versiones nuevas del `.exe`.
-- `tests/`: pruebas. Se pasan con `pip install pytest` y `python -m pytest`.
+Necesitas [Python](https://www.python.org/downloads/) 3.11 o posterior.
 
-Los datos se guardan en `%APPDATA%\Mapache\mapache.db`.
+- `iniciar.bat` abre la app desde el código y `crear_exe.bat` crea el `.exe`.
+- Pruebas: `pip install pytest` y `python -m pytest`.
+
+| Archivo | Qué contiene |
+|---|---|
+| `motor.py` | Reglas, movimientos, historial y deshacer. No depende de la interfaz |
+| `mapache.py` | Ventana, panel, bandeja y arranque |
+| `actualizar.py` | Instala las versiones nuevas |
+
+**Publicar una versión:** cambia `VERSION` en `mapache.py`, súbelo y crea una *release* con la etiqueta
+correspondiente (`v2.1`). GitHub pasa las pruebas en Windows, crea el `.exe` y lo añade a la descarga.
+
+## Créditos y licencia
 
 Idea inspirada en [Mouzi](https://github.com/hsr88/mouzi); el código está escrito desde cero.
-
-## Licencia
-
-[MIT](LICENSE)
+Licencia [MIT](LICENSE).
