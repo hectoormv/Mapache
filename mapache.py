@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import re
@@ -11,12 +12,14 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QObject, QPointF, QSize, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QAbstractAnimation, QEasingCurve, QFile, QObject, QPoint, QPointF, QSize, QStandardPaths, Qt, QThread,
+    QTimer, QUrl, QVariantAnimation, Signal)
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-    QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+    QFormLayout, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSystemTrayIcon, QTableWidget, QTableWidgetItem,
     QTabWidget, QVBoxLayout, QWidget)
 
@@ -24,7 +27,7 @@ import actualizar
 from motor import Motor, Regla, carpeta_peligrosa, es_mas_nueva, leer_horas
 
 NOMBRE = "Mapache"
-VERSION = "2.0"         # tiene que coincidir con la etiqueta de la versión (v2.0)
+VERSION = "2.1"         # tiene que coincidir con la etiqueta de la versión (v2.1)
 REPO = "hectoormv/Mapache"
 CONGELADO = bool(getattr(sys, "frozen", False))     # True en el .exe
 AQUI = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
@@ -112,6 +115,7 @@ QPushButton:focus { border-color: #fbbf24; }
 QPushButton#principal { background: #fbbf24; border-color: #fbbf24; color: #1a1305; }
 QPushButton#principal:hover { background: #fcd34d; border-color: #fcd34d; }
 QPushButton#principal:focus { border-color: #ffffff; }
+QPushButton#principal:disabled { background: #fbbf24; border-color: #fbbf24; color: #1a1305; }
 QPushButton#bajar { background: #fbbf24; border: 1px solid #fbbf24; border-radius: 6px; color: #1a1305;
   font-size: 9pt; }
 QPushButton#bajar:disabled { background: #4a3710; border-color: #4a3710; color: #f5f5f4; }
@@ -126,13 +130,54 @@ QToolTip { background: #1a1512; border: 1px solid #2b2723; }
 """
 
 
-def dibujo(cual: str, color: str) -> QIcon:
+_animar = True
+
+
+def poner_animaciones(si: bool) -> None:
+    """Se apagan también si en Windows están quitados los efectos de animación."""
+    global _animar
+    if si and os.name == "nt":
+        import ctypes
+        activas = ctypes.c_int(1)
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(activas), 0)
+        si = bool(activas.value)
+    _animar = si
+
+
+def animar(dueno: QObject, desde, hasta, ms: int, paso, fin=None, espera: int = 0,
+           curva=QEasingCurve.OutCubic) -> QVariantAnimation | None:
+    """Llama a paso(valor) de «desde» a «hasta». Sin animaciones, va directo al final."""
+    if not _animar:
+        paso(hasta)
+        if fin:
+            fin()
+        return None
+    a = QVariantAnimation(dueno)
+    a.setStartValue(desde)
+    a.setEndValue(hasta)
+    a.setDuration(ms)
+    a.setEasingCurve(curva)
+    a.valueChanged.connect(paso)
+    if fin:
+        a.finished.connect(fin)
+    paso(desde)
+    if espera:
+        QTimer.singleShot(espera, a, lambda: a.start(QAbstractAnimation.DeleteWhenStopped))
+    else:
+        a.start(QAbstractAnimation.DeleteWhenStopped)
+    return a
+
+
+def dibujo(cual: str, color: str, giro: float = 0) -> QIcon:
     """Iconos de línea del panel, en una cuadrícula de 24x24."""
     im = QPixmap(96, 96)
     im.fill(Qt.transparent)
     p = QPainter(im)
     p.setRenderHint(QPainter.Antialiasing)
     p.scale(4, 4)
+    p.translate(12, 12)
+    p.rotate(giro)
+    p.translate(-12, -12)
     p.setPen(QPen(QColor(color), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     if cual == "huella":
         p.setPen(Qt.NoPen)
@@ -145,11 +190,16 @@ def dibujo(cual: str, color: str) -> QIcon:
     elif cual == "ventana":
         p.drawRoundedRect(3, 4, 18, 16, 2, 2)
         p.drawLine(3, 9, 21, 9)
+    elif cual == "hecho":
+        p.setPen(QPen(QColor(color), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(5, 12.5), QPointF(10, 17.5), QPointF(19.5, 7)])
     elif cual == "cerrar":
         p.drawLine(6, 6, 18, 18)
         p.drawLine(18, 6, 6, 18)
     p.end()
-    return QIcon(im)
+    icono = QIcon(im)
+    icono.addPixmap(im, QIcon.Disabled)     # sin esto, Qt lo pondría gris
+    return icono
 
 
 def carpeta_datos() -> Path:
@@ -258,6 +308,7 @@ class Trabajador(QThread):
     fallos = Signal(list)
     historial = Signal()
     importado = Signal(int, list)
+    terminado = Signal(int)         # fin de «Ordenar ahora»: cuántos
 
     def __init__(self, motor: Motor):
         super().__init__()
@@ -300,7 +351,12 @@ class Trabajador(QThread):
                 except ValueError as e:
                     fallos.append(str(e))
             self.historial.emit()
-        pendientes, automaticos = self.motor.ciclo(todo=tarea == "todo")
+        automaticos = []
+        try:
+            pendientes, automaticos = self.motor.ciclo(todo=tarea == "todo")
+        finally:
+            if tarea == "todo":
+                self.terminado.emit(len(automaticos))
         self.pendientes.emit(pendientes)
         if hechos or automaticos:
             self.historial.emit()
@@ -455,6 +511,7 @@ class Ventana(QMainWindow):
         self.tabs.addTab(self._pag_reglas(), "Reglas")
         self.tabs.addTab(self._pag_ajustes(), "Carpetas")
         self.tabs.addTab(self._pag_opciones(), "Ajustes")
+        self.tabs.currentChanged.connect(self._entrar_pagina)
         self.setCentralWidget(self.tabs)
         trabajador.pendientes.connect(self.ver_pendientes)
         trabajador.historial.connect(self.ver_historial)
@@ -463,6 +520,14 @@ class Ventana(QMainWindow):
         self.ver_historial()
         self.ver_reglas()
         self.ver_carpetas()
+
+    def _entrar_pagina(self) -> None:
+        pagina = self.tabs.currentWidget()
+        if not _animar or not self.isVisible():
+            return
+        efecto = QGraphicsOpacityEffect(pagina)
+        pagina.setGraphicsEffect(efecto)        # borra el anterior, y con él su animación
+        animar(efecto, 0.0, 1.0, 180, efecto.setOpacity, lambda: pagina.setGraphicsEffect(None))
 
     @staticmethod
     def _pagina(*partes) -> QWidget:
@@ -775,6 +840,11 @@ class Ventana(QMainWindow):
         form.addRow("Ordenar lo pendiente a las", self.horas)
         form.addRow("No tocar nunca", ignorar)
         form.addRow("Tema", tema)
+        anim = QCheckBox("Animaciones")
+        anim.setChecked(self.motor.ajuste("animaciones") == "1")
+        anim.toggled.connect(lambda v: (self.motor.poner_ajuste("animaciones", str(int(v))),
+                                        poner_animaciones(v)))
+        form.addRow("", anim)
         form.addRow("", avisos)
         form.addRow("", nuevas)
         form.addRow("", self.c_arranque)
@@ -953,6 +1023,10 @@ class Panel(QFrame):
     def __init__(self, motor: Motor, ordenar, abrir_ventana, instalar):
         super().__init__(None, Qt.Popup | Qt.FramelessWindowHint)
         self.motor, self.cerrado = motor, 0.0
+        self.pedir_orden, self.valores, self.ocupado, self.sin_ver = ordenar, {}, 0.0, False
+        self.pata = QTimer(self)            # la huella se balancea mientras ordena
+        self.pata.setInterval(40)
+        self.pata.timeout.connect(self._mover_pata)
         self.setObjectName("panel")
         self.setStyleSheet(ESTILO_PANEL)
         self.setFixedWidth(300)
@@ -979,7 +1053,7 @@ class Panel(QFrame):
             b.setAccessibleName(texto)
             h.addWidget(b)
 
-        self.b_ordenar = boton("  Ordenar ahora", lambda: (self.close(), ordenar()), True)
+        self.b_ordenar = boton("  Ordenar ahora", self.ordenar, True)
         self.b_ordenar.setIcon(dibujo("huella", "#1a1305"))
         self.b_carpeta = boton("", self._abrir_carpeta)
         self.b_carpeta.setIcon(dibujo("carpeta", "#f5f5f4"))
@@ -1028,11 +1102,47 @@ class Panel(QFrame):
         """sola=True si Mapache puede instalarla sin ayuda."""
         self.t_nueva.setText(f"{NOMBRE} {etiqueta.lstrip('v')} está disponible")
         self.estado_boton("Instalar y reiniciar" if sola else "Descargar")
+        self.sin_ver = True
         self.nueva.show()
 
     def estado_boton(self, texto: str, activo: bool = True) -> None:
         self.b_nueva.setText(texto)
         self.b_nueva.setEnabled(activo)
+
+    # ---------- ordenar ahora ----------
+    def ordenar(self) -> None:
+        self.b_ordenar.setEnabled(False)
+        self.b_ordenar.setText("  Ordenando…")
+        self.ocupado = time.monotonic()
+        if _animar:
+            self.pata.start()
+        self.pedir_orden()
+
+    def _mover_pata(self) -> None:
+        t = time.monotonic() - self.ocupado
+        self.b_ordenar.setIcon(dibujo("huella", "#1a1305", 22 * math.sin(t * 11)))
+
+    def terminado(self, n: int) -> None:
+        if not self.ocupado:
+            return                          # se pidió desde el menú de la bandeja
+        falta = 700 - int(1000 * (time.monotonic() - self.ocupado)) if _animar else 0
+        QTimer.singleShot(max(0, falta), self, lambda: self._mostrar_fin(n))
+
+    def _mostrar_fin(self, n: int) -> None:
+        self.pata.stop()
+        self.b_ordenar.setIcon(dibujo("hecho", "#1a1305"))
+        self.b_ordenar.setText("  Todo estaba en su sitio" if not n else
+                               "  1 archivo ordenado" if n == 1 else f"  {n} archivos ordenados")
+        if self.isVisible():
+            self.actualizar()
+            self.colocar()
+        QTimer.singleShot(1800, self, self._reposo)
+
+    def _reposo(self) -> None:
+        self.ocupado = 0.0
+        self.b_ordenar.setIcon(dibujo("huella", "#1a1305"))
+        self.b_ordenar.setText("  Ordenar ahora")
+        self.b_ordenar.setEnabled(True)
 
     def _abrir_carpeta(self) -> None:
         self.close()
@@ -1061,32 +1171,54 @@ class Panel(QFrame):
             texto.setToolTip(regla)
             barra = QProgressBar()
             barra.setTextVisible(False)
-            barra.setRange(0, total)
-            barra.setValue(n)
+            barra.setRange(0, 1000)
+            valor = max(1, round(1000 * n / total))
+            animar(barra, self.valores.get(regla, 0), valor, 550, barra.setValue, espera=60 + 45 * f)
             barra.setToolTip(f"{n} {'archivo' if n == 1 else 'archivos'}")
             parte = QLabel(f"{100 * n / total:.0f}%" if n * 100 >= total else "<1%")
             parte.setObjectName("dato")
             parte.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             for c, w in enumerate((texto, barra, parte)):
                 self.rejilla.addWidget(w, f, c)
+        self.valores = {regla: max(1, round(1000 * n / total)) for regla, n in datos}
         self.barras.setVisible(bool(datos))
 
     def alternar(self, icono) -> None:
         """Lo muestra junto al icono (QRect), sin salirse de la pantalla."""
         if time.monotonic() - self.cerrado < 0.3:
             return              # el mismo clic en el icono acaba de cerrarlo
+        self.punto = icono.center() if icono.isValid() else QCursor.pos()
+        self.valores = {}                   # al abrirlo, las barras crecen desde cero
         self.actualizar()
+        self.colocar(entrar=True)
+
+    def colocar(self, entrar=False) -> None:
         self.ensurePolished()
         self.adjustSize()
-        punto = icono.center() if icono.isValid() else QCursor.pos()
+        punto = self.punto
         pantalla = QApplication.screenAt(punto) or QApplication.primaryScreen()
         zona = pantalla.availableGeometry().adjusted(8, 8, -8, -8)
+        abajo = punto.y() > zona.center().y()
         x = min(max(punto.x() - self.width() // 2, zona.left()), zona.right() - self.width())
-        y = punto.y() - self.height() if punto.y() > zona.center().y() else punto.y()
-        self.move(x, min(max(y, zona.top()), zona.bottom() - self.height()))
+        y = punto.y() - self.height() if abajo else punto.y()
+        sitio = QPoint(x, min(max(y, zona.top()), zona.bottom() - self.height()))
+        if not entrar:
+            self.move(sitio)
+            return
+
+        def paso(t: float) -> None:
+            self.setWindowOpacity(t)
+            self.move(sitio + QPoint(0, round((1 - t) * (14 if abajo else -14))))
+        animar(self, 0.0, 1.0, 170, paso)
         self.show()
         self.raise_()
         self.activateWindow()
+        if self.sin_ver:                    # la primera vez, el aviso de versión aparece poco a poco
+            self.sin_ver = False
+            efecto = QGraphicsOpacityEffect(self.nueva)
+            self.nueva.setGraphicsEffect(efecto)
+            animar(efecto, 0.0, 1.0, 400, efecto.setOpacity,
+                   lambda: self.nueva.setGraphicsEffect(None), espera=350)
 
     def hideEvent(self, e) -> None:
         self.cerrado = time.monotonic()
@@ -1126,6 +1258,7 @@ class Aplicacion(QObject):
         self.trabajador.pendientes.connect(self._pista)
         self.trabajador.hecho.connect(self._avisar)
         self.trabajador.fallos.connect(self._fallos)
+        self.trabajador.terminado.connect(self.panel.terminado)
         # Sin bandeja, cerrar la ventana debe cerrar el programa.
         app.setQuitOnLastWindowClosed(not QSystemTrayIcon.isSystemTrayAvailable())
         app.aboutToQuit.connect(self._parar)
@@ -1204,7 +1337,26 @@ class Aplicacion(QObject):
     def _pista(self, pend: list) -> None:
         self.bandeja.setToolTip(f"{NOMBRE}: {len(pend)} por ordenar" if pend else NOMBRE)
 
+    def _saltar(self) -> None:
+        """El mapache da un saltito en la bandeja al ordenar algo."""
+        icono = self.app.windowIcon()
+        base = icono.pixmap(32, 32)
+
+        def paso(t: float) -> None:
+            im = QPixmap(32, 32)
+            im.fill(Qt.transparent)
+            p = QPainter(im)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            alto = 7 * abs(math.sin(2 * math.pi * t)) * (1 - 0.5 * t)
+            p.drawPixmap(4, round(8 - alto), 24, 24, base)
+            p.end()
+            self.bandeja.setIcon(QIcon(im))
+        if _animar:
+            animar(self.bandeja, 0.0, 1.0, 800, paso, lambda: self.bandeja.setIcon(icono),
+                   curva=QEasingCurve.Linear)
+
     def _avisar(self, hechos: list) -> None:
+        self._saltar()
         ultima = os.path.dirname(hechos[-1][1])
         self.ultima = "" if ultima == "Papelera" else ultima
         if self.motor.ajuste("avisos") != "1" or self.ventana.isActiveWindow():
@@ -1256,6 +1408,7 @@ def main() -> int:
     traer_de_urraca(carpeta_datos())
     motor = Motor(carpeta_datos() / "mapache.db", descargas)
     poner_tema(app, motor.ajuste("tema"))
+    poner_animaciones(motor.ajuste("animaciones") == "1")
     a = Aplicacion(app, motor)
     if CONGELADO:           # con margen para que termine de cerrarse el instalador
         QTimer.singleShot(4000, lambda: actualizar.limpiar(

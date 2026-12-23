@@ -48,7 +48,7 @@ REGLAS_INICIALES = [
     ("Otros", "*", "Otros"),
 ]
 AJUSTES_INICIALES = {"espera": "10", "avisos": "1", "ignorar": "*.lnk\n*.url", "horas": "", "tema": "auto",
-                     "actualizaciones": "1"}
+                     "actualizaciones": "1", "animaciones": "1"}
 
 
 @dataclass
